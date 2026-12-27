@@ -155,7 +155,8 @@
       "path": "printer_data/gcodes",
       "mode": "2775",
       "user": "root",
-      "group": "klipper"
+      "group": "klipper",
+      "gcode_tree": true
     },
     {
       "path": "printer_data/timelapse",

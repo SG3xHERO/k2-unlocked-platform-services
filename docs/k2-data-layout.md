@@ -14,7 +14,7 @@ List every parent directory. The service orders parents before children.
 | --- | --- | --- |
 | `directories` | Managed directories under `.k2-unlocked`, including the root itself. Each entry takes `path` and a four-digit octal `mode`. Use optional `uid` and `gid` fields for numeric ownership and `application` to let `layout_applications` select the entry. Entries without ownership fields use the OpenRC layout defaults. | Creates missing directories and corrects mode and ownership. Setgid modes such as `2770` are supported. |
 | `shared_directories` | Paths outside `.k2-unlocked` that remain on the same mount. | Creates missing directories with mode `0755`, subject to the process umask. Leaves the permissions and ownership of existing shared directories in place unless explicitly listed in `shared_directory_permissions`. Never changes their contents. Stops if a shared path is a file or symlink. |
-| `shared_directory_permissions` | Optional entries with a declared shared `path`, four-digit octal `mode`, named `user`, and named `group`. | Repairs ownership and mode on the named directory only. Existing files and subdirectories retain their ownership and permissions. |
+| `shared_directory_permissions` | Optional entries with a declared shared `path`, four-digit octal `mode`, named `user`, and named `group`. | Repairs ownership and mode on the named directory. Optional `gcode_tree` repairs the existing G-code library directories and generated thumbnails without changing ordinary files. |
 | `links` | A managed `path` and a `target` listed in `shared_directories`. | Creates or corrects the symlink to the absolute path under the verified mount. |
 
 For example, the following layout prepares a shared G-code directory and
@@ -38,7 +38,11 @@ That link resolves to `/mnt/UDISK/printer_data/gcodes` on a default mount.
 
 The assembled layout repairs the shared G-code directory to `root:klipper` and
 the timelapse directory to `root:moonraker` on every boot. Both use mode
-`2775` so Moonraker can write new files. Existing files retain their permissions.
+`2775` so Moonraker can write new files. The G-code library also grants the Klipper
+group access to its existing subdirectories and generated image files in
+`.thumbs` directories, preserving the file contents, owners, and other access bits.
+Ordinary G-code files keep their original permissions. Symlinks, multiply-linked
+thumbnail files, and other filesystems are excluded from this tree repair.
 
 For an image that runs [application settings](k2-application-settings.md),
 also declare its destination root and each parent directory needed by
