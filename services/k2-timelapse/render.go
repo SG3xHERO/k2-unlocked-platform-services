@@ -202,7 +202,7 @@ func (r *recorder) finalize(j *job) error {
 		}
 		return fmt.Errorf("incomplete render: %s of %d frames", frames, framesExpected)
 	}
-	if j.LastFrameBytes == 0 {
+	if !coverReady {
 		if err := previewFromVideo(ctx, tmp, stagedCover, fps); err != nil {
 			log.Printf("create recovered timelapse preview for %q: %v", j.Filename, err)
 		} else {
