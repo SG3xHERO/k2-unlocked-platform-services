@@ -7,8 +7,9 @@ a recording.
 OpenRC runs `k2-timelapse` as moonraker. K2 System persists the touchscreen
 switch as an empty regular file at `/mnt/UDISK/.k2-unlocked/timelapse.enabled`.
 Absent means off. The recorder checks the switch before requesting and saving
-a sample. Turning it off stops new samples. Already saved frames remain for
-completion. A paused print stops requesting frames and retains its scratch directory.
+a sample. Turning it off stops new samples. If recording is off at print end, the recorder discards
+the current capture without queuing a video. Turn it back on before completion
+to keep the frames captured while enabled. Previously queued renders continue. A paused print stops requesting frames and retains its scratch directory.
 Resuming continues the same clip.
 
 ## Configure the recorder

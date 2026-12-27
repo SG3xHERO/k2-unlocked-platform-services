@@ -211,13 +211,7 @@ func main() {
 	defer root.Close()
 	r := recorder{configRoot: root, config: loadSettings(root), ctx: ctx, dir: scratch, out: library, socket: cameraSocket, metadata: func(filename string) (printMetadata, error) {
 		return readPrintMetadata(ctx, printerSocket, filename)
-	}, enabled: func() bool {
-		enabled, err := captureEnabled(root)
-		if err != nil {
-			log.Printf("read timelapse switch: %v", err)
-		}
-		return enabled
-	}}
+	}, readEnabled: func() (bool, error) { return captureEnabled(root) }}
 	log.Printf("timelapse recorder ready: enabled=%t, output_fps=%d", r.enabled(), r.config.fps)
 	r.recover()
 	r.render = make(chan struct{}, 1)
