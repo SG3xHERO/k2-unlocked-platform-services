@@ -41,6 +41,7 @@ func TestTimelapsePreviewUsesLastCapturedFrame(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRecorder(t)
 			r.config.fps = tc.fps
+			r.config.addOpening = false
 			path := filepath.Join(r.dir, "ready-job-1")
 			if err := os.Mkdir(path, 0700); err != nil {
 				t.Fatal(err)
@@ -60,7 +61,7 @@ func TestTimelapsePreviewUsesLastCapturedFrame(t *testing.T) {
 			clip := filepath.Join(r.out, "test-1.mp4")
 			frames, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
 				"-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", clip).Output()
-			if want := strconv.Itoa(tc.fps + len(tc.frames)); err != nil || strings.TrimSpace(string(frames)) != want {
+			if want := strconv.Itoa(len(tc.frames)); err != nil || strings.TrimSpace(string(frames)) != want {
 				t.Fatalf("expected %s video frames with a full-range capture, got %q (%v)", want, frames, err)
 			}
 			disposition, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:1",

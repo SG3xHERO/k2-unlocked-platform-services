@@ -24,6 +24,7 @@ The packaged file describes each setting inline.
 | Key | Default | Effect |
 | --- | ---: | --- |
 | `output_fps` | 15 | Playback frames per second. The recorder saves this value in the job so retries use the same rate. |
+| `add_opening` | true | Set to `false` to skip the one-second K2 Unlocked opening and copy the video without re-encoding. Omitting the key keeps the opening enabled. |
 | `long_layer_interval` | 30 | Minimum gap in active print seconds before an extra frame. The budget can increase this gap. |
 | `minimum_print_duration` | 300 | Minimum active print seconds for publication. Use 0 to publish any nonempty capture. |
 | `fallback_frames` | 105 | Extra-frame allowance when the slicer provides no time estimate. The available byte budget can reduce the allowance. |
@@ -105,7 +106,7 @@ Finishing a job moves the directory to the ready queue. OpenRC writes recorder
 startup, camera and rendering diagnostics to the printer system log under
 `k2-timelapse`. The assembled data layout grants the moonraker group read access
 to the top-level `.k2-unlocked` directory for the recorder’s rooted file lookups. A serial worker uses
-FFmpeg to write H.264 MP4 files at the configured frame rate. For 720p and
+FFmpeg to write H.264 MP4 files at the configured frame rate. By default, for 720p and
 1080p captures, it prepends one second of the K2 Unlocked banner and
 `k2unlocked.org`, then cuts straight to the first captured frame. The two
 pre-encoded H.264 assets are embedded in the recorder binary and trimmed to the
@@ -125,8 +126,7 @@ the MP4 is still published.
 Timelapse runs at OpenRC nice level 15 so printing and camera services take
 priority under CPU contention. Override `timelapse_nicelevel` in
 `/etc/conf.d/k2-timelapse` when needed. FFmpeg decoding, filtering and video
-encoding use one thread each. The intro remains compatible with the captured
-stream; assembly still re-encodes it when required by the existing format.
+encoding use one thread each.
 Render attempts receive at least five minutes and scale with frame count up
 to two hours. A timed-out attempt keeps its raw frames and waits for a later
 queue trigger or the OpenRC retry command instead of immediately repeating

@@ -16,10 +16,12 @@ const configPath = ".k2-unlocked/printer_data/config/k2-unlocked-services/timela
 
 type settings struct {
 	fps, longLayerInterval, minimumPrintDuration, fallbackFrames, maxCaptureMiB, estimatedKeyframeKiB int
+	addOpening                                                                                        bool
 }
 
 var defaults = settings{
-	fps: 15, longLayerInterval: 30, minimumPrintDuration: 300,
+	addOpening: true,
+	fps:        15, longLayerInterval: 30, minimumPrintDuration: 300,
 	fallbackFrames: 105, maxCaptureMiB: 256, estimatedKeyframeKiB: 48,
 }
 
@@ -59,6 +61,7 @@ func parseSettings(data []byte) (settings, error) {
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	section := false
+	openingSeen := false
 	for line := 1; scanner.Scan(); line++ {
 		raw, _, _ := strings.Cut(scanner.Text(), "#")
 		s := strings.TrimSpace(raw)
@@ -71,6 +74,15 @@ func parseSettings(data []byte) (settings, error) {
 		}
 		key, value, ok := strings.Cut(s, "=")
 		key = strings.TrimSpace(key)
+		if section && ok && key == "add_opening" && !openingSeen {
+			value = strings.TrimSpace(value)
+			if value != "true" && value != "false" {
+				return defaults, fmt.Errorf("invalid timelapse.cfg line %d", line)
+			}
+			c.addOpening = value == "true"
+			openingSeen = true
+			continue
+		}
 		opt, known := keys[key]
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if !section || !ok || !known || err != nil || n < opt.min || n > opt.max {

@@ -104,9 +104,13 @@ func (r *recorder) finalize(j *job) error {
 		fps = j.Plan.FPS
 	}
 	raw := filepath.Join(j.path, "video.h264")
-	opener, err := openingFrames(raw, fps)
-	if err != nil {
-		return fmt.Errorf("read timelapse video header: %w", err)
+	var opener []byte
+	var err error
+	if r.config.addOpening {
+		opener, err = openingFrames(raw, fps)
+		if err != nil {
+			return fmt.Errorf("read timelapse video header: %w", err)
+		}
 	}
 	if err := space(j.path, renderSpaceFactor*(j.Bytes+int64(len(opener)))); err != nil {
 		return err
@@ -153,7 +157,7 @@ func (r *recorder) finalize(j *job) error {
 			"-r:v:0", rate, "-fps_mode:v:0", "cfr",
 			"-c:v:0", "libx264", "-threads:v:0", "1",
 			"-preset", "ultrafast", "-crf", "23", "-pix_fmt:v:0", "yuv420p"}
-	} else {
+	} else if r.config.addOpening {
 		log.Printf("timelapse opener unavailable for the video format of %q", j.Filename)
 	}
 	if coverReady {

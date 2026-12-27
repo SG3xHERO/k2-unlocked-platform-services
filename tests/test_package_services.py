@@ -1,5 +1,6 @@
 """Verify independent service version selection."""
 
+import configparser
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +16,14 @@ SPEC.loader.exec_module(PACKAGER)
 
 
 class ServiceVersionTests(unittest.TestCase):
+    def test_timelapse_package_ships_opening_enabled(self):
+        source = "services/k2-timelapse/config.cfg"
+        files = PACKAGER.service_files("k2-timelapse")
+        self.assertEqual(files[source], "etc/k2-unlocked/defaults/timelapse/timelapse.cfg")
+        config = configparser.ConfigParser(inline_comment_prefixes=("#",))
+        config.read(SCRIPT.parents[2] / source)
+        self.assertEqual(config["timelapse"]["add_opening"], "true")
+
     def test_matching_payload_is_reused_and_corrupt_cache_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
