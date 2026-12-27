@@ -16,8 +16,9 @@ Resuming continues the same clip.
 Open `k2-unlocked-services/timelapse.cfg` in the printer configuration folder.
 The full path is `/mnt/UDISK/.k2-unlocked/printer_data/config/k2-unlocked-services/timelapse.cfg`.
 Application Settings installs the [default file](../services/k2-timelapse/config.cfg)
-when missing and keeps existing edits during updates. Restart `k2-timelapse`
-while idle or reboot to apply changes. Leave the file out of Klipper includes.
+when missing and keeps existing edits during updates. The recorder reads `add_opening` when each render starts, including retries.
+Changes during a render apply to the next render. For other settings, restart
+`k2-timelapse` while idle or reboot. Leave the file out of Klipper includes.
 
 The packaged file describes each setting inline.
 

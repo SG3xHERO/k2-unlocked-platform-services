@@ -80,6 +80,7 @@ type sample struct {
 
 type recorder struct {
 	config           settings
+	configRoot       *os.Root
 	ctx              context.Context
 	dir, out, socket string
 	enabled          func() bool
@@ -172,10 +173,10 @@ func (r *recorder) finish(reason string) {
 			}
 			log.Printf("queued timelapse for %q (%s, %d frames)", j.Filename, reason, j.Count)
 			r.active = nil
+			r.queueRender()
 		}
 	}
 	r.duration = 0
-	r.queueRender()
 }
 
 func (r *recorder) queueRender() {

@@ -170,7 +170,7 @@ func TestDisabledAndIncompleteCapture(t *testing.T) {
 	s.State = "complete"
 	r.update(s)
 	entries, err := os.ReadDir(r.dir)
-	if err != nil || len(entries) != 0 {
+	if err != nil || len(entries) != 0 || len(r.render) != 0 {
 		t.Fatal("empty job not cleaned", err)
 	}
 }
@@ -452,4 +452,37 @@ func TestManualRenderRetryRetainsLowSpaceCapture(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("manual retry did not drain ready capture")
+}
+
+func TestRecordingSwitchDuringPrint(t *testing.T) {
+	r := newRecorder(t)
+	enabled := false
+	r.enabled = func() bool { return enabled }
+	camera(t, r, []byte("frame"))
+	s := stats{Filename: "part", State: "printing", Started: true, Info: &layers{1, 30}}
+	r.update(s)
+	s.State = "complete"
+	r.update(s)
+	if len(r.render) != 0 || r.active != nil {
+		t.Fatal("disabled print scheduled work")
+	}
+	s.State = "printing"
+	r.update(s)
+	enabled = true
+	s.Info.Current++
+	r.update(s)
+	<-r.done
+	enabled = false
+	s.Info.Current++
+	r.update(s)
+	s.State = "complete"
+	r.update(s)
+	entries, err := os.ReadDir(r.dir)
+	if err != nil || len(entries) != 1 || len(r.render) != 1 {
+		t.Fatal(entries, err)
+	}
+	j, err := readJob(filepath.Join(r.dir, entries[0].Name()))
+	if err != nil || j.Count != 1 {
+		t.Fatal("expected only the enabled layer", err)
+	}
 }
