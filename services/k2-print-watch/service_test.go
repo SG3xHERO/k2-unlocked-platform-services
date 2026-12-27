@@ -185,3 +185,74 @@ func TestObserveOnlySuppressesNotification(t *testing.T) {
 		t.Fatalf("bed-alert capture stopped inference or saved more than the triggering pair: %v, %v", files, err)
 	}
 }
+
+func TestBedRiseRetriesCameraUntilEnd(t *testing.T) {
+	var requests atomic.Int32
+	camera := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			<-r.Context().Done() // First frame misses the acquisition deadline.
+			return
+		case 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case 2, 4, 5:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(make([]byte, nv12FrameSize))
+		default:
+			<-r.Context().Done()
+		}
+	}))
+	defer camera.Close()
+	s := startBedRetryTest(t, camera.URL)
+	deadline := time.Now().Add(4 * time.Second)
+	for requests.Load() < 6 && time.Now().Before(deadline) && s.status().Active {
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.end(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := s.status()
+	if got.Active || got.LastError != "" || got.Metrics.Frames != 3 || got.Metrics.Alerts != 1 || requests.Load() != 6 || len(got.Metrics.AlertFrames) != 2 || got.Metrics.AlertFrames[0].Number != 2 {
+		t.Fatalf("requests=%d status=%+v", requests.Load(), got)
+	}
+}
+
+func TestBedRiseStopsRetryingUnavailableCamera(t *testing.T) {
+	var requests atomic.Int32
+	camera := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer camera.Close()
+	s := startBedRetryTest(t, camera.URL)
+	deadline := time.Now().Add(2 * time.Second)
+	for requests.Load() < 2 && time.Now().Before(deadline) && s.status().Active {
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.end(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.status(); got.Active || got.LastError == "" || got.Metrics.Frames != 0 || requests.Load() != 2 {
+		t.Fatalf("requests=%d status=%+v", requests.Load(), got)
+	}
+}
+
+func startBedRetryTest(t *testing.T, url string) *service {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "runner")
+	script := `#!/bin/sh
+printf 'R\000\000\000\100\000\000\000\100\000\000\000\100'
+exec cat >/dev/null
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newService(config{RunnerPath: path, ModelPath: filepath.Join(dir, "model"), CameraNV12URL: url, CameraTimeoutMS: 500, ModelLoadTimeoutMS: 1000, Enabled: true, ObserveOnly: true, Threshold: 0.7})
+	if started, err := s.start(t.Context()); err != nil || !started {
+		t.Fatalf("start: %v %v", started, err)
+	}
+	t.Cleanup(func() { s.end(context.Background()) })
+	return s
+}

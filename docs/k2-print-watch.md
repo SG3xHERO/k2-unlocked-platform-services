@@ -57,8 +57,10 @@ it as a bundled default, and K2 application settings provisions the live
 `k2-unlocked-services/print-watch.cfg` file. On the printer, edit that file
 after supplying the model. `camera_nv12_url` and
 `failed_print_camera_nv12_url` use the local
-`/webcam/api/ai/frame.nv12?src=chamber` proxy route. A failed NV12 request
-ends that inspection with a camera error. All inference and saved alert inputs
+`/webcam/api/ai/frame.nv12?src=chamber` proxy route. During bed rise, a failed request
+resets the warning streak. Print Watch requests a fresh frame while the bed
+is still rising, spacing failed attempts at least 250 ms apart. If the camera
+never recovers, the final status retains the error. All inference and saved alert inputs
 use NV12. The result URL points to Klipper's debris webhook through Moonraker.
 Check the camera and result URLs, method names, model path, threshold, and
 timeouts for this printer. Leave `enabled=false` initially.
