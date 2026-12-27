@@ -332,7 +332,7 @@ func TestAssembledGcodePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, entry := range source.SharedPermissions {
-		if entry.Path == path && (entry.User != "root" || entry.Group != "klipper") {
+		if entry.Path == path && (entry.User != "root" || entry.Group != "klipper" || !entry.GcodeTree) {
 			t.Fatalf("unexpected G-code ownership: %+v", entry)
 		}
 		source.SharedPermissions[i].User = account.Username
