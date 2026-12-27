@@ -45,7 +45,11 @@ func runtimeWiFiProfile(storage *os.Root, country string, required bool) ([]byte
 	return saved, nil
 }
 
-func stageRadioFirmware(installed *os.Root, temp string) error {
+func stageRadioFirmware(sys, installed *os.Root, temp string) error {
+	prefix, err := radio.BroadcomFirmware(sys)
+	if err != nil {
+		return err
+	}
 	if err := os.Mkdir(filepath.Join(temp, "brcm"), 0700); err != nil {
 		return err
 	}
@@ -53,8 +57,8 @@ func stageRadioFirmware(installed *os.Root, temp string) error {
 		name, output string
 		limit        int64
 	}{
-		{"brcmfmac43456-sdio.bin", "brcm/brcmfmac43456-sdio.bin", 4 << 20},
-		{"brcmfmac43456-sdio.txt", "brcm/brcmfmac43456-sdio.txt", 128 << 10},
+		{prefix + ".bin", "brcm/" + prefix + ".bin", 4 << 20},
+		{prefix + ".txt", "brcm/" + prefix + ".txt", 128 << 10},
 		{"radio-country.get", "radio-country.get", 4096},
 	} {
 		content, err := bootfile.Read(installed, input.name, input.limit, true)
@@ -72,21 +76,11 @@ func stageRadioFirmware(installed *os.Root, temp string) error {
 }
 
 func activateRadio(installed *os.Root, runtime, country, mac string) error {
-	expected, err := bootfile.Read(installed, "radio-country.expected", 4096, true)
-	if err != nil {
-		return err
-	}
-	if len(expected) == 0 {
-		return errors.New("radio country readback is empty")
-	}
 	temp, err := os.MkdirTemp(runtime, "wifi-firmware-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := stageRadioFirmware(installed, temp); err != nil {
-		return err
-	}
 	sys, err := os.OpenRoot("/sys")
 	if err != nil {
 		return err
@@ -94,6 +88,26 @@ func activateRadio(installed *os.Root, runtime, country, mac string) error {
 	defer sys.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	device, err := aicDevice(installed)
+	if err != nil {
+		return err
+	}
+	if device != "" {
+		if err := stageAIC(installed, temp, device); err != nil {
+			return err
+		}
+		return radio.EnsureAIC(ctx, sys, temp, country, mac, device, radio.RunCommand)
+	}
+	expected, err := bootfile.Read(installed, "radio-country.expected", 4096, true)
+	if err != nil {
+		return err
+	}
+	if len(expected) == 0 {
+		return errors.New("radio country readback is empty")
+	}
+	if err := stageRadioFirmware(sys, installed, temp); err != nil {
+		return err
+	}
 	return radio.Ensure(ctx, sys, temp, country, mac, expected, radio.RunCommand)
 }
 

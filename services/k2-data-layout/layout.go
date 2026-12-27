@@ -33,15 +33,17 @@ type manifest struct {
 }
 
 type sharedPermissionSpec struct {
-	Path  string `json:"path"`
-	Mode  string `json:"mode"`
-	User  string `json:"user"`
-	Group string `json:"group"`
+	Path      string `json:"path"`
+	Mode      string `json:"mode"`
+	User      string `json:"user"`
+	Group     string `json:"group"`
+	GcodeTree bool   `json:"gcode_tree,omitempty"`
 }
 
 type sharedPermission struct {
-	mode     fs.FileMode
-	uid, gid int
+	mode      fs.FileMode
+	uid, gid  int
+	gcodeTree bool
 }
 
 type link struct {
@@ -243,7 +245,10 @@ func resolveSharedPermissions(specs []sharedPermissionSpec, shared map[string]bo
 		if err != nil {
 			return nil, fmt.Errorf("resolve group for %q: %w", spec.Path, err)
 		}
-		permissions[spec.Path] = sharedPermission{mode, *uid, *gid}
+		if spec.GcodeTree && spec.Path != "printer_data/gcodes" {
+			return nil, fmt.Errorf("G-code tree repair is only valid for printer_data/gcodes")
+		}
+		permissions[spec.Path] = sharedPermission{mode: mode, uid: *uid, gid: *gid, gcodeTree: spec.GcodeTree}
 	}
 	return permissions, nil
 }
@@ -289,7 +294,12 @@ func repair(root *os.Root, mount string, uid, gid int, plan layout) error {
 				return fmt.Errorf("shared path %s is not a directory", path)
 			}
 			if permission, ok := plan.sharedPermissions[path]; ok {
-				return repairDirectoryMetadata(parent, directory{name, permission.mode}, permission.uid, permission.gid)
+				if err := repairDirectoryMetadata(parent, directory{name, permission.mode}, permission.uid, permission.gid); err != nil {
+					return err
+				}
+				if permission.gcodeTree {
+					return repairGcodeTree(parent, name, permission)
+				}
 			}
 			return nil
 		}); err != nil {

@@ -82,3 +82,26 @@ the separate job described above.
 Normal network preparation requires the system API socket. Start `k2-system` before
 manually starting `k2-network` if the API is stopped. SSH-only preparation
 uses verified UDISK directly. Run `k2-network -help` for path overrides.
+
+## Broadcom SDIO radios
+
+Full firmware and the RAM updater select the firmware and calibration pair
+using the WLAN function on the SDIO bus. AP6256 uses `02D0:A9BF` and
+`brcmfmac43456-sdio`. The AP6212A candidate uses `02D0:A9A6` and
+`brcmfmac43430-sdio`. The installer imports the files from the printer.
+The service requires exactly one matching WLAN function and both files
+before loading `brcmfmac`. AP6212A still needs physical verification.
+
+## Experimental AIC SDIO radios
+
+The installed radio directory can carry an `aic-device` marker with `C08D`
+(AIC8800DC) or `0082` (AIC8800D80). The installer copies the corresponding
+stock firmware and board files from the printer. The service checks the
+SDIO card against the marker before requesting `aic8800_fdrv`. Its module
+dependencies load the BSP and cfg80211. Startup verifies the driver binding,
+MAC address and regulatory domain. A repeat invocation verifies the active
+link without changing it. Bundles without the marker retain the Broadcom
+flow. Developer Boot still uses the original Broadcom profile.
+
+Use a kernel module package built with the matching external SDIO drivers.
+Both AIC variants need verification on a printer before release.

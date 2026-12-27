@@ -26,14 +26,30 @@ func (s *service) monitor(ctx context.Context, cancel context.CancelFunc, done c
 	warnings := 0
 	var previousWarning []byte
 	alertCapturePending := s.config.AlertCaptureDir != ""
-	for number := 1; ctx.Err() == nil; number++ {
+	number := 0
+	for ctx.Err() == nil {
 		frameData, requestedAt, receivedAt, err := s.nextFrame(ctx, s.config.CameraNV12URL)
-		if err != nil {
-			if ctx.Err() == nil {
-				loopErr = err
-			}
+		if ctx.Err() != nil {
 			return
 		}
+		if err != nil {
+			if loopErr == nil {
+				log.Printf("bed rise camera request failed, retrying: %v", err)
+			}
+			loopErr = err
+			warnings, previousWarning = 0, nil
+			// Retry timeouts immediately but throttle fast failures such as HTTP 503.
+			if delay := 250*time.Millisecond - time.Since(requestedAt); delay > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			continue
+		}
+		loopErr = nil
+		number++
 		frame, err := s.processFrame(cancel, runner, number, frameData,
 			requestedAt, receivedAt, s.config.inferenceTimeout())
 		if err != nil {
@@ -86,7 +102,7 @@ func (s *service) nextFrame(ctx context.Context, cameraURL string) ([]byte, time
 	requestedAt := time.Now()
 	frame, err := s.frameURL(ctx, cameraURL)
 	if err != nil {
-		return nil, time.Time{}, time.Time{}, err
+		return nil, requestedAt, time.Time{}, err
 	}
 	return frame, requestedAt, time.Now(), nil
 }
