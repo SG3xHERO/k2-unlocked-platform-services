@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -103,13 +102,19 @@ func simulatePrint(t *testing.T, r *recorder) {
 	server.SetDeadline(time.Now().Add(15 * time.Second))
 	done := make(chan error, 1)
 	go func() { done <- r.listen(moonraker.New(client)) }()
-	if _, err := bufio.NewReader(server).ReadBytes(3); err != nil {
-		t.Fatal(err)
+	peer := moonraker.New(server)
+	if msg, err := peer.Read(); err != nil || msg.Method != "server.info" {
+		t.Fatalf("server.info: %v %v", msg, err)
 	}
 	send := func(data string) {
 		if _, err := server.Write(append([]byte(data), 3)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	send(`{"id":2,"result":{"klippy_connected":true,"klippy_state":"startup"}}`)
+	send(`{"method":"notify_klippy_ready"}`)
+	if msg, err := peer.Read(); err != nil || msg.Method != "printer.objects.subscribe" {
+		t.Fatalf("subscribe: %v %v", msg, err)
 	}
 	send(`{"id":1,"result":{"status":{"print_stats":{"state":"printing","filename":"part.gcode","print_duration":0.1,"info":{"total_layer":300,"current_layer":0}}}}}`)
 	for layer := 1; layer <= 6; layer++ {
@@ -143,4 +148,23 @@ func waitForCount(t *testing.T, dir string, count int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected %d captured frames", count)
+}
+
+func TestReadyBeforeServerInfoReply(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(3 * time.Second))
+	done := make(chan error, 1)
+	go func() { done <- waitForKlippy(moonraker.New(client)) }()
+	peer := moonraker.New(server)
+	if _, err := peer.Read(); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Write(map[string]string{"method": "notify_klippy_ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }

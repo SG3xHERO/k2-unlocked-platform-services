@@ -359,3 +359,24 @@ func TestNoExtrusionDoesNotLearnFromSingleCounterJump(t *testing.T) {
 		t.Fatal("a single encoder jump changed the default direction")
 	}
 }
+
+func TestReadySupersedesInitialState(t *testing.T) {
+	client, peer := net.Pipe()
+	defer client.Close()
+	defer peer.Close()
+	c := replayConfig()
+	a := &agent{Client: mrclient.New(client), service: newService(c), awaitingState: true}
+	done := make(chan error, 1)
+	go func() { done <- a.dispatch(c, rpcMessage{Method: "notify_klippy_ready"}) }()
+	msg, err := mrclient.New(peer).Read()
+	if err != nil || msg.Method != "printer.objects.subscribe" {
+		t.Fatalf("subscription: %v %v", msg, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	peer.Close()
+	if err := a.dispatch(c, rpcMessage{ID: json.RawMessage(`"initial-klippy-state"`), Result: json.RawMessage(`{"klippy_connected":true,"klippy_state":"ready"}`)}); err != nil {
+		t.Fatal(err)
+	}
+}
