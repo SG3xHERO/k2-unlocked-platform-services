@@ -80,9 +80,10 @@ type sample struct {
 
 type recorder struct {
 	config           settings
+	configRoot       *os.Root
 	ctx              context.Context
 	dir, out, socket string
-	enabled          func() bool
+	readEnabled      func() (bool, error)
 	active           *job
 	cancel           context.CancelFunc
 	done             chan struct{}
@@ -103,6 +104,15 @@ func (r *recorder) stop() {
 		<-r.done
 		r.cancel = nil
 	}
+}
+
+func (r *recorder) enabled() bool {
+	enabled, err := r.readEnabled()
+	if err != nil {
+		log.Printf("read timelapse switch: %v", err)
+		return false
+	}
+	return enabled
 }
 
 func (r *recorder) update(s stats) {
@@ -162,6 +172,13 @@ func (r *recorder) finish(reason string) {
 		if j.Count == 0 {
 			log.Printf("timelapse ended for %q (%s) without frames", j.Filename, reason)
 			r.discard()
+		} else if enabled, err := r.readEnabled(); err != nil {
+			// Keep the active job for the next status update rather than treating a read error as off.
+			log.Printf("defer timelapse completion for %q: %v", j.Filename, err)
+			return
+		} else if !enabled {
+			log.Printf("discarded timelapse for %q: recording off at print end", j.Filename)
+			r.discard()
 		} else if j.Plan != nil && max(r.duration, j.LastElapsed) < float64(j.Plan.MinimumDuration) {
 			log.Printf("skipped timelapse for %q (%.0f active seconds, minimum %d)", j.Filename, max(r.duration, j.LastElapsed), j.Plan.MinimumDuration)
 			r.discard()
@@ -172,10 +189,10 @@ func (r *recorder) finish(reason string) {
 			}
 			log.Printf("queued timelapse for %q (%s, %d frames)", j.Filename, reason, j.Count)
 			r.active = nil
+			r.queueRender()
 		}
 	}
 	r.duration = 0
-	r.queueRender()
 }
 
 func (r *recorder) queueRender() {

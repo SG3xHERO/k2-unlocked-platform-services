@@ -61,8 +61,13 @@ fps = 15
 	if err := root.WriteFile(configPath, []byte("[timelapse]\noutput_fps=12\nminimum_print_duration=0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	r.configRoot = root
 	r.config = loadSettings(root)
 	simulatePrint(t, r)
+	// Change only the opening after capture and before the queued job starts.
+	if err := root.WriteFile(configPath, []byte("[timelapse]\noutput_fps=12\nminimum_print_duration=0\nadd_opening=false\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if r.processQueue() {
 		t.Fatal("MP4 finalization failed")
 	}
@@ -71,7 +76,7 @@ fps = 15
 		t.Fatal(clips)
 	}
 	got, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames,r_frame_rate", "-of", "csv=p=0", clips[0]).Output()
-	if err != nil || string(got) != "12/1,18\n" {
+	if err != nil || string(got) != "12/1,6\n" {
 		t.Fatalf("unexpected video: %s %v", got, err)
 	}
 }

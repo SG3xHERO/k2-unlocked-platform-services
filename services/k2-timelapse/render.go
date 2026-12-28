@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/carmanspb/k2-unlocked-platform-services/internal/timelapsecfg"
 )
 
 // A single consumer serializes renders. Only service shutdown or a timeout
@@ -104,9 +106,22 @@ func (r *recorder) finalize(j *job) error {
 		fps = j.Plan.FPS
 	}
 	raw := filepath.Join(j.path, "video.h264")
-	opener, err := openingFrames(raw, fps)
-	if err != nil {
-		return fmt.Errorf("read timelapse video header: %w", err)
+	addOpening := r.config.addOpening
+	if r.configRoot != nil {
+		current, err := timelapsecfg.Read(r.configRoot)
+		if err != nil {
+			log.Printf("read opening preference, using startup value: %v", err)
+		} else {
+			addOpening = current
+		}
+	}
+	var opener []byte
+	var err error
+	if addOpening {
+		opener, err = openingFrames(raw, fps)
+		if err != nil {
+			return fmt.Errorf("read timelapse video header: %w", err)
+		}
 	}
 	if err := space(j.path, renderSpaceFactor*(j.Bytes+int64(len(opener)))); err != nil {
 		return err
@@ -153,7 +168,7 @@ func (r *recorder) finalize(j *job) error {
 			"-r:v:0", rate, "-fps_mode:v:0", "cfr",
 			"-c:v:0", "libx264", "-threads:v:0", "1",
 			"-preset", "ultrafast", "-crf", "23", "-pix_fmt:v:0", "yuv420p"}
-	} else {
+	} else if addOpening {
 		log.Printf("timelapse opener unavailable for the video format of %q", j.Filename)
 	}
 	if coverReady {

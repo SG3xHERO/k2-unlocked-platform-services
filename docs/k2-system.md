@@ -322,8 +322,10 @@ Creality fallback.
 ### Timelapse
 
 The general and Moonraker service sockets accept `timelapse.get` without
-parameters and `timelapse.set` with one boolean `enabled` parameter. Both
-return the persisted `enabled` preference. See
+parameters and `timelapse.set` with exactly one boolean, `enabled` for recording
+or `add_opening` for the intro. Both return the marker state as `enabled` and
+the opening preference as `add_opening` when the config is readable and the
+option is valid. The switches work independently during a print. See
 [the recorder lifecycle](k2-timelapse.md).
 
 Moonraker exposes the same preference through GET and POST
