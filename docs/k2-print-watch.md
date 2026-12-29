@@ -246,44 +246,54 @@ captures only.
 
 ## Diagnostics
 
-Failed-print threshold capture defaults to
-`failed_print_threshold_capture_dir=/mnt/UDISK/.k2-unlocked/scratch/print-watch/failed-print-threshold`.
-It saves the exact input for each score at or above `failed_print_threshold`,
-including crossings that the next frame does not confirm. The input remains
-NV12 throughout inference and capture.
-A private `failed-print-threshold-*` directory is created on the first qualifying
-score. `frames.jsonl` records input filenames, scores and timestamps. Print end
-writes `summary.json`. These files remain available after service restarts and
-reboots until removed after review.
+Print Watch keeps a small local evidence collection when the corresponding
+camera detector is enabled. It does not capture images for disabled detectors
+or for the filament-motion detector. It reuses the exact 640 × 360 NV12 inputs
+already evaluated by the model; no additional camera request or inference is
+needed.
 
-Threshold capture is confined to the verified writable UDISK partition under
-`/mnt/UDISK/.k2-unlocked/scratch/print-watch/`; `/tmp`, RAM filesystems and
-symlinks escaping UDISK are rejected. Frames are written directly from the
-inference buffer without an in-memory image queue. Capture stops at
-`capture_max_frames` saved inputs per print (512 by default), a conservative
-128 MiB budget across retained captures in the configured directory, or less
-than 64 MiB free-space headroom. Metadata and summary space are reserved too.
-Existing captures are counted after restarts. No captures are automatically
-deleted. Storage errors and limits stop capture for the rest of that print,
-log the reason and expose it as `threshold_capture_error` in failed-print
-status; inference and two-frame detection continue. Status also reports
-`threshold_captured_frames` and `threshold_capture_dir`.
+- Bed debris: keep the latest confirmed two-frame detection, with scores and
+  notification acceptance. The pair is replaced only after the new archive
+  is complete.
+- Failed print: keep confirmed pairs plus the immediately preceding input
+  when available; repeated observe-only or rejected detections are limited
+  to one retained pair every 30 seconds. Save one periodic input after each five minutes of active
+  monitored printing, and bounded near-threshold or unconfirmed crossings
+  at most once every 30 seconds (within 0.10 of the configured threshold or
+  above it). This evidence does not change the model's decision threshold.
 
-An empty `failed_print_threshold_capture_dir` disables this capture. Saved
-configurations without the key receive the default UDISK path; add an empty
-key to opt out. Remove reviewed captures to release the retention budget.
+The private UDISK directory is
+`/mnt/UDISK/.k2-unlocked/scratch/print-watch/evidence`. Individual ZIPs include
+raw inputs and `summary.json` with the model graph/weight fingerprint, scores,
+threshold, event classification, notification acceptance, opaque run ID, capture
+timestamps, observed active duration and slicer layer when reported. They do
+not include printer addresses, serials or print filenames. The raw image
+contents may still contain private details; review before sharing.
 
-To replay the exact input that caused a bed-debris alert, set
-`bed_debris_alert_capture_dir` to an absolute, writable path
-on `/mnt/UDISK`. The normal NV12 camera route stays active. After the first
-alert in each inspection, the service saves the two triggering 640 × 360
-NV12 frames and `summary.json` in a private `bed-debris-alert-*` directory.
-The summary includes the threshold, frame numbers, timestamps, scores and
-notification result. Its frame numbers correspond to the `frame-####.nv12`
-filenames. In normal operation the service writes the files after it sends the
-Klipper notification. If the write fails, the notification result stays intact
-and the service logs the capture error. Keep the setting empty when the
-diagnostic capture is complete and remove captures after review.
+Completed archives rotate oldest first within a shared 32 MiB budget
+(24 MiB samples, 8 MiB actual alerts), including filesystem-allocated file
+bytes. A new archive reserves its space before writing; 64 MiB free space is
+kept on UDISK. The latest actual failed-print alert and bed pair are protected
+from sample rotation. Storage failures are logged and never prevent a model
+notification or terminate printing.
+
+Existing `failed_print_threshold_capture_dir` and
+`bed_debris_alert_capture_dir` settings remain independent evidence controls:
+an empty value disables that model's evidence without disabling the detector.
+A nonempty legacy value enables the shared store; no new evidence is written
+to the prior custom path. The previous `capture_max_frames` setting is accepted
+for saved-config compatibility; the shared byte budget and periodic cadence
+now govern retention.
+
+Recognized completed legacy sessions in the former default failed-print
+directory count toward the sample budget; only verified service-owned
+regular files are eligible for rotation. Unknown, incomplete and manually
+configured custom captures are retained rather than silently removed. If
+protected legacy evidence prevents retention, export and review it before
+clearing the old directory. Older captures do not establish the new model
+fingerprint or an exact confirmed-pair classification.
+
+The archive stays local until the owner explicitly retrieves or shares it.
 
 `alerts` counts two-frame **model detections**, including observe-only
 checks and notifications Klipper rejects. Check `notify_accepted` and

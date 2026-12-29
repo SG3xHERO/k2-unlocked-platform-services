@@ -50,9 +50,16 @@ type printSession struct {
 	done    chan struct{}
 	closing bool
 
-	thresholdCapture        *thresholdCapture
-	thresholdCaptureStopped bool
-	frameNumber             int
+	frameNumber           int
+	evidenceRunID         string
+	evidenceIdentity      string
+	actualLayer           int
+	activeSince           time.Time // protected by service.mu
+	activeTotal           time.Duration
+	lastPeriodic          time.Duration
+	lastCrossing          time.Duration
+	lastConfirmedEvidence time.Duration
+	hasConfirmedEvidence  bool
 }
 
 // The last few completed layers bound the schedule. A short recent layer must
@@ -106,6 +113,15 @@ func (s *service) printStart() (bool, error) {
 
 func (s *service) setPrintEligible(eligible bool) {
 	s.mu.Lock()
+	if session := s.printing; session != nil {
+		if eligible && session.activeSince.IsZero() {
+			session.activeSince = time.Now()
+		}
+		if !eligible && !session.activeSince.IsZero() {
+			session.activeTotal += time.Since(session.activeSince)
+			session.activeSince = time.Time{}
+		}
+	}
 	s.printEligible = eligible
 	s.mu.Unlock()
 }
@@ -124,7 +140,7 @@ func (s *service) ensurePrintMonitoring() (bool, error) {
 		}
 		return true, s.startPrintRunner(session)
 	}
-	session := &printSession{events: make(chan layerEvent, 1)}
+	session := &printSession{events: make(chan layerEvent, 1), activeSince: time.Now()}
 	s.printing = session
 	bedActive := s.active
 	s.mu.Unlock()
@@ -273,15 +289,7 @@ func (s *service) closePrintSession(session *printSession) error {
 	s.printing = nil
 	s.printLast = session.status
 	s.mu.Unlock()
-	var err error
-	if session.thresholdCapture != nil {
-		summary := struct {
-			Threshold float64           `json:"threshold"`
-			Status    failedPrintStatus `json:"status"`
-		}{s.config.PrintThreshold, session.status}
-		err = errors.Join(err, session.thresholdCapture.close(summary))
-	}
-	return err
+	return nil
 }
 
 func (s *service) pausePrint(ctx context.Context) error {
@@ -388,6 +396,10 @@ func (s *service) monitorPrint(ctx context.Context, session *printSession, runne
 	var retryAt time.Time
 	retryDelay := min(30*time.Second, max(time.Second, interval))
 	state := &monitorState{enabled: s.config.PrintThresholdCaptureDir != "", previousAt: time.Now()}
+	if state.enabled && session.evidenceRunID == "" {
+		session.evidenceRunID = evidenceID()
+	}
+	var previous capturedEvidence
 	if state.enabled {
 		state.previousRunner, _ = sampleProcess(runner.cmd.Process.Pid)
 		state.previousService, _ = sampleProcess(os.Getpid())
@@ -491,30 +503,57 @@ func (s *service) monitorPrint(ctx context.Context, session *printSession, runne
 					restarted = false
 					select {
 					case event := <-session.events:
+						s.maybeSample(session, frame, false)
+						previous = frame
 						applyLayer(event)
 						continue
 					default:
 					}
-				}
-				if err == nil && frame.Score >= s.config.PrintThreshold {
-					confirm, err := s.printFrame(ctx, session, runner, cancelRunner, state)
-					if err != nil {
-						if recoverFrame("confirmation", err) {
-							continue
+					if frame.trace.Score >= s.config.PrintThreshold {
+						confirm, confirmErr := s.printFrame(ctx, session, runner, cancelRunner, state)
+						if confirmErr != nil {
+							s.maybeSample(session, frame, true)
+							previous = frame
+							if recoverFrame("confirmation", confirmErr) {
+								continue
+							}
+							if !errors.Is(confirmErr, errCameraFrame) {
+								return
+							}
+						} else if confirm.trace.Score >= s.config.PrintThreshold {
+							accepted := false
+							notifyAttempted := !time.Now().Before(retryAt)
+							if notifyAttempted {
+								accepted = s.printAlert(ctx, session)
+							}
+							// Preserve the actual two qualifying inputs, and at most one
+							// immediately preceding input, without any additional capture.
+							if notifyAttempted && (accepted && !s.config.PrintObserveOnly || !session.hasConfirmedEvidence || confirm.elapsed-session.lastConfirmedEvidence >= crossingInterval) {
+								session.hasConfirmedEvidence = true
+								session.lastConfirmedEvidence = confirm.elapsed
+								inputs := []capturedEvidence{frame, confirm}
+								if len(previous.data) == nv12FrameSize {
+									inputs = append([]capturedEvidence{previous}, inputs...)
+								}
+								s.recordEvidence(session, "confirmed", accepted && !s.config.PrintObserveOnly, inputs)
+							}
+							s.periodicSample(session, confirm)
+							previous = confirm
+							if !s.config.PrintObserveOnly && accepted {
+								return
+							}
+							if !s.config.PrintObserveOnly && notifyAttempted && !accepted {
+								retryAt = time.Now().Add(retryDelay)
+								retryDelay = min(30*time.Second, 2*retryDelay)
+							}
+						} else {
+							s.maybeSample(session, frame, true)
+							s.maybeSample(session, confirm, false)
+							previous = confirm
 						}
-						if !errors.Is(err, errCameraFrame) {
-							return
-						}
-					}
-					if err == nil && confirm.Score >= s.config.PrintThreshold && !time.Now().Before(retryAt) {
-						accepted := s.printAlert(ctx, session)
-						if !s.config.PrintObserveOnly && accepted {
-							return
-						}
-						if !s.config.PrintObserveOnly && !accepted {
-							retryAt = time.Now().Add(retryDelay)
-							retryDelay = min(30*time.Second, 2*retryDelay)
-						}
+					} else {
+						s.maybeSample(session, frame, false)
+						previous = frame
 					}
 				}
 			}
@@ -531,7 +570,7 @@ func (s *service) monitorPrint(ctx context.Context, session *printSession, runne
 
 var errCameraFrame = errors.New("camera frame unavailable")
 
-func (s *service) printFrame(ctx context.Context, session *printSession, runner *modelRunner, cancelRunner context.CancelFunc, state *monitorState) (frameTrace, error) {
+func (s *service) printFrame(ctx context.Context, session *printSession, runner *modelRunner, cancelRunner context.CancelFunc, state *monitorState) (capturedEvidence, error) {
 	session.frameNumber++
 	number := session.frameNumber
 	// A snapshot decoder can return 503 for an incomplete frame. Try one
@@ -543,23 +582,14 @@ func (s *service) printFrame(ctx context.Context, session *printSession, runner 
 	}
 	cancelCapture()
 	if err != nil {
-		return frameTrace{}, fmt.Errorf("%w: %v", errCameraFrame, err)
+		return capturedEvidence{}, fmt.Errorf("%w: %v", errCameraFrame, err)
 	}
 	frame, err := s.processFrame(cancelRunner, runner, number, frameData,
 		requestedAt, receivedAt, time.Duration(s.config.PrintInferenceTimeoutMS)*time.Millisecond)
 	if err != nil {
-		return frame, err
+		return capturedEvidence{}, err
 	}
 	s.sampleFrame(state, runner, &frame)
-	if s.config.PrintThresholdCaptureDir != "" && !session.thresholdCaptureStopped && frame.Score >= s.config.PrintThreshold {
-		if err := s.recordPrintThresholdFrame(session, frame, frameData); err != nil {
-			session.thresholdCaptureStopped = true
-			s.mu.Lock()
-			session.status.ThresholdCaptureError = err.Error()
-			s.mu.Unlock()
-			log.Printf("failed print threshold capture stopped; continuing inference: frame=%d error=%v", number, err)
-		}
-	}
 	s.mu.Lock()
 	session.status.Frames++
 	session.status.LastScore = frame.Score
@@ -571,27 +601,56 @@ func (s *service) printFrame(ctx context.Context, session *printSession, runner 
 	s.mu.Unlock()
 	log.Printf("failed print frame: number=%d score=%.4f camera_ms=%d inference_ms=%d",
 		number, frame.Score, frame.CameraMS, frame.InferenceMS)
-	return frame, nil
+	return s.makeEvidenceFrame(session, frame, frameData), nil
 }
 
-func (s *service) recordPrintThresholdFrame(session *printSession, frame frameTrace, data []byte) error {
-	if session.thresholdCapture == nil {
-		capture, err := s.thresholdOpen(s.config.PrintThresholdCaptureDir)
-		if err != nil {
-			return err
-		}
-		session.thresholdCapture = capture
-		s.mu.Lock()
-		session.status.ThresholdCaptureDir = capture.dir
-		s.mu.Unlock()
-	}
-	if err := session.thresholdCapture.recordInput(frame, data, s.config.CaptureMaxFrames); err != nil {
-		return err
-	}
+// Active duration excludes pauses; the clock begins when monitoring attaches.
+func (s *service) makeEvidenceFrame(session *printSession, trace frameTrace, data []byte) capturedEvidence {
 	s.mu.Lock()
-	session.status.ThresholdCapturedFrames++
+	elapsed := session.activeTotal
+	if !session.activeSince.IsZero() {
+		elapsed += time.Since(session.activeSince)
+	}
+	layer := session.actualLayer
 	s.mu.Unlock()
-	return nil
+	input := capturedEvidence{trace: trace, layer: layer, elapsed: elapsed}
+	if s.config.PrintThresholdCaptureDir != "" {
+		input.data = data
+	}
+	return input
+}
+
+func (s *service) recordEvidence(session *printSession, event string, accepted bool, inputs []capturedEvidence) {
+	if s.config.PrintThresholdCaptureDir == "" {
+		return
+	}
+	if session.evidenceIdentity == "" {
+		session.evidenceIdentity = modelIdentity(s.config.PrintModelPath)
+	}
+	summary := evidenceSummary{ModelType: "failed-print", ModelSHA256: session.evidenceIdentity, RunID: session.evidenceRunID, Event: event, Threshold: s.config.PrintThreshold, Confirmed: event == "confirmed", NotifyAccepted: accepted}
+	s.captureEvidence(summary, inputs, session)
+}
+
+func (s *service) periodicSample(session *printSession, input capturedEvidence) bool {
+	if s.config.PrintThresholdCaptureDir == "" || input.elapsed-session.lastPeriodic < periodicInterval {
+		return false
+	}
+	session.lastPeriodic = input.elapsed
+	s.recordEvidence(session, "periodic", false, []capturedEvidence{input})
+	return true
+}
+func (s *service) maybeSample(session *printSession, input capturedEvidence, crossing bool) {
+	if s.config.PrintThresholdCaptureDir == "" {
+		return
+	}
+	periodic := s.periodicSample(session, input)
+	high := crossing || input.trace.Score >= s.config.PrintThreshold-0.10
+	if high && (session.lastCrossing == 0 || input.elapsed-session.lastCrossing >= crossingInterval) {
+		session.lastCrossing = input.elapsed
+		if !periodic {
+			s.recordEvidence(session, "unconfirmed", false, []capturedEvidence{input})
+		}
+	}
 }
 
 func (s *service) printAlert(ctx context.Context, session *printSession) bool {

@@ -94,6 +94,7 @@ func readConfig(path string) (config, error) {
 		PrintStartMethod: "print_watch.print_start",
 		PrintEndMethod:   "print_watch.print_end", PrintThreshold: 0.67,
 		PrintInferenceTimeoutMS:  maxPrintInferenceTimeoutMS,
+		AlertCaptureDir:          defaultBedAlertDir,
 		PrintThresholdCaptureDir: defaultThresholdCaptureDir,
 		MinLayerMS:               10000, CaptureIntervalMS: 5000,
 		NoExtrusionResultURL: "http://127.0.0.1:7125/printer/print_watch/no_extrusion",

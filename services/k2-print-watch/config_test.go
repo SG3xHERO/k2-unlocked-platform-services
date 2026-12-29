@@ -216,7 +216,7 @@ func TestBedAlertCaptureRequiresAbsolutePath(t *testing.T) {
 	for _, value := range []string{"", "/mnt/UDISK/.k2-unlocked/scratch/print-watch/bed-alerts", "relative-captures"} {
 		for _, format := range []string{"cfg", "json"} {
 			t.Run(format+":"+value, func(t *testing.T) {
-				data := append(append([]byte{}, defaults...), []byte("\nbed_debris_alert_capture_dir="+value+"\n")...)
+				data := []byte(strings.Replace(string(defaults), "bed_debris_alert_capture_dir="+defaultBedAlertDir, "bed_debris_alert_capture_dir="+value, 1))
 				if format == "json" {
 					c, err := readConfig("config.cfg")
 					if err != nil {
