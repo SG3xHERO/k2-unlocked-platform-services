@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'test/**']
   pull_request:
     branches: [main, develop, 'feat/**', 'ci/**', 'fix/**']
 
