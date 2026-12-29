@@ -198,7 +198,11 @@ func printThresholdUpgrade(entry plannedSetting, previous string) bool {
 		return false
 	}
 	before := bytes.Replace(entry.content, []byte(newPrintThreshold), []byte(oldPrintThreshold), 1)
-	return !bytes.Equal(before, entry.content) && (previous == "" || previous == settingsDigest(before))
+	// An untracked pre-evidence installation can use the older threshold-only
+	// migration. Once the bundled evidence setting appears, a managed update
+	// must install the new defaults instead of preserving unrelated old values.
+	untrackedLegacy := previous == "" && !bytes.Contains(entry.content, []byte("\nbed_debris_alert_capture_dir="))
+	return !bytes.Equal(before, entry.content) && (untrackedLegacy || previous == settingsDigest(before))
 }
 
 const oldPrintThreshold = "\nfailed_print_threshold=0.75\n"
@@ -232,6 +236,8 @@ func changesForScope(target *os.Root, plan []plannedSetting, previous map[string
 				// Only the exact bundled CFG line is a migration target.
 				// Preserve explicit overrides, legacy JSON and unrelated keys.
 				change.entry.content = bytes.Replace(old, []byte(oldPrintThreshold), []byte(newPrintThreshold), 1)
+			} else if entry.name == "k2-unlocked-services/print-watch.cfg" {
+				change.entry.content = transferPrintWatchSwitches(old, entry.content)
 			}
 			if bytes.Equal(old, change.entry.content) {
 				continue
