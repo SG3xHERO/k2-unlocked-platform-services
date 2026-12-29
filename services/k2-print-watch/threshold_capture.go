@@ -37,9 +37,9 @@ func validThresholdCaptureDir(path string) bool {
 	return filepath.IsAbs(path) && strings.HasPrefix(filepath.Clean(path), thresholdCaptureBase+"/")
 }
 
-func openThresholdCapture(path string) (*thresholdCapture, error) {
+func openCaptureRoot(path string) (*os.Root, error) {
 	if !validThresholdCaptureDir(path) {
-		return nil, fmt.Errorf("threshold capture must be inside %s", thresholdCaptureBase)
+		return nil, fmt.Errorf("capture must be inside %s", thresholdCaptureBase)
 	}
 	// Verify the real writable partition before creating anything. Rooted access
 	// also prevents a configured symlink from redirecting writes to /tmp.
@@ -63,7 +63,15 @@ func openThresholdCapture(path string) (*thresholdCapture, error) {
 	info, statErr := root.Stat(".")
 	if mountErr != nil || statErr != nil || info.Sys().(*syscall.Stat_t).Dev != mountInfo.Sys().(*syscall.Stat_t).Dev {
 		root.Close()
-		return nil, errors.New("threshold capture directory is not on UDISK")
+		return nil, errors.New("capture directory is not on UDISK")
+	}
+	return root, nil
+}
+
+func openThresholdCapture(path string) (*thresholdCapture, error) {
+	root, err := openCaptureRoot(path)
+	if err != nil {
+		return nil, err
 	}
 	return newThresholdCapture(root, path, thresholdDiskSpace)
 }

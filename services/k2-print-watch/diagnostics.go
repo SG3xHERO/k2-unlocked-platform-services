@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
 	"encoding/json"
 	"fmt"
@@ -99,6 +100,18 @@ func saveNV12Alert(base string, threshold float64, alert metrics, frames [2][]by
 	if len(alert.AlertFrames) != len(frames) {
 		return "", fmt.Errorf("expected %d bed debris alert frames, got %d", len(frames), len(alert.AlertFrames))
 	}
+	if filepath.Clean(base) == defaultBedAlertDir {
+		root, err := openCaptureRoot(defaultBedAlertDir)
+		if err != nil {
+			return "", err
+		}
+		defer root.Close()
+		if err := replaceBedAlert(root, threshold, alert, frames, thresholdDiskSpace); err != nil {
+			return "", err
+		}
+		return defaultBedAlertDir, nil
+	}
+	// Preserve existing explicitly configured diagnostic archives.
 	if err := os.MkdirAll(base, 0700); err != nil {
 		return "", err
 	}
@@ -106,16 +119,68 @@ func saveNV12Alert(base string, threshold float64, alert metrics, frames [2][]by
 	if err != nil {
 		return "", err
 	}
-	saved := false
-	defer func() {
-		if !saved {
-			_ = os.RemoveAll(dir)
+	err = writeBedAlert(threshold, alert, frames, func(name string, data []byte) error {
+		return os.WriteFile(filepath.Join(dir, name), data, 0600)
+	})
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+const defaultBedAlertDir = thresholdCaptureBase + "/bed-debris"
+
+const bedAlertArchive = "latest-bed-debris.zip"
+
+// One monitor runs at a time. Publish only complete pairs, keeping the last
+// good archive if space runs out or inference metadata cannot be encoded.
+func replaceBedAlert(root *os.Root, threshold float64, alert metrics, frames [2][]byte, space func(*os.Root) (uint64, error)) error {
+	free, err := space(root)
+	if err != nil {
+		return err
+	}
+	if free < thresholdCaptureReserve+2*nv12FrameSize+thresholdSummaryAllowance {
+		return fmt.Errorf("insufficient free space for bed alert")
+	}
+	const pending = "." + bedAlertArchive + ".tmp"
+	// A power loss can leave a partial archive. Never follow a stale link.
+	if err := root.Remove(pending); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	file, err := root.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(pending)
+	archive := zip.NewWriter(file)
+	err = writeBedAlert(threshold, alert, frames, func(name string, data []byte) error {
+		header := &zip.FileHeader{Name: name, Method: zip.Store}
+		header.SetMode(0600)
+		entry, err := archive.CreateHeader(header)
+		if err != nil {
+			return err
 		}
-	}()
+		_, err = entry.Write(data)
+		return err
+	})
+	if closeErr := archive.Close(); err == nil {
+		err = closeErr
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return root.Rename(pending, bedAlertArchive)
+}
+
+func writeBedAlert(threshold float64, alert metrics, frames [2][]byte, write func(string, []byte) error) error {
 	for i, data := range frames {
 		name := fmt.Sprintf("frame-%04d.nv12", alert.AlertFrames[i].Number)
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
-			return "", err
+		if err := write(name, data); err != nil {
+			return err
 		}
 	}
 	summary := struct {
@@ -124,11 +189,7 @@ func saveNV12Alert(base string, threshold float64, alert metrics, frames [2][]by
 	}{threshold, alert}
 	data, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "summary.json"), data, 0600); err != nil {
-		return "", err
-	}
-	saved = true
-	return dir, nil
+	return write("summary.json", data)
 }
