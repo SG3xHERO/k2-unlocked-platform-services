@@ -339,8 +339,8 @@ func TestPrintWatchThresholdUpgrade(t *testing.T) {
 }
 
 // Use the actual preceding shipped default and current bundled default.
-// The replacement keeps only the three user-facing feature switches.
-func TestPrintWatchEvidenceUpgradeTransfersDetectorSwitches(t *testing.T) {
+// The replacement keeps only detector switches and explicit evidence opt-outs.
+func TestPrintWatchEvidenceUpgradeTransfersManagedSettings(t *testing.T) {
 	const target = "k2-unlocked-services/print-watch.cfg"
 	const source = "print-watch/print-watch.cfg"
 	old, err := os.ReadFile("testdata/print-watch-before-evidence.cfg")
@@ -371,17 +371,23 @@ func TestPrintWatchEvidenceUpgradeTransfersDetectorSwitches(t *testing.T) {
 	legacyJSON := `{"moonraker_socket":"/run/k2-unlocked/moonraker/moonraker.sock","model_path":"/usr/share/k2-unlocked/print-watch/bed-debris","runner_path":"/usr/lib/k2-unlocked/print-watch/runner","result_url":"http://127.0.0.1:7125/printer/print_watch/debris","enabled":true,"failed_print_enabled":false,"no_extrusion_enabled":true,"threshold":0.81,"failed_print_threshold":0.84,"bed_debris_alert_capture_dir":"","failed_print_threshold_capture_dir":"/mnt/UDISK/.k2-unlocked/scratch/print-watch/custom"}` + "\n"
 	withFlags := strings.NewReplacer("\nenabled=false", "\nenabled=true",
 		"no_extrusion_enabled = false", "no_extrusion_enabled = true").Replace(string(next))
+	withoutPrint := strings.Replace(withFlags,
+		"failed_print_threshold_capture_dir=/mnt/UDISK/.k2-unlocked/scratch/print-watch/failed-print-threshold",
+		"failed_print_threshold_capture_dir=", 1)
+	withoutBed := strings.Replace(withFlags,
+		"bed_debris_alert_capture_dir=/mnt/UDISK/.k2-unlocked/scratch/print-watch/bed-debris",
+		"bed_debris_alert_capture_dir=", 1)
 	for _, tc := range []struct {
 		name, active, want string
 		tracked, explicit  bool
 	}{
 		{"fresh", "", string(next), false, true},
-		{"tracked cfg opt-out automatic", live, withFlags, true, false},
-		{"tracked cfg override explicit", override, withFlags, true, true},
-		{"untracked cfg explicit", live, withFlags, false, true},
+		{"tracked cfg opt-out automatic", live, withoutPrint, true, false},
+		{"tracked cfg override explicit", override, withoutBed, true, true},
+		{"untracked cfg explicit", live, withoutPrint, false, true},
 		{"untracked cfg automatic", override, override, false, false},
-		{"tracked legacy JSON", legacyJSON, withFlags, true, true},
-		{"untracked legacy JSON", legacyJSON, withFlags, false, true},
+		{"tracked legacy JSON", legacyJSON, withoutBed, true, true},
+		{"untracked legacy JSON", legacyJSON, withoutBed, false, true},
 		{"tracked ambiguous CFG", "[print_watch]\nenabled=true\nenabled=false\nfailed_print_enabled=bad\nno_extrusion_enabled=true\n", strings.Replace(string(next), "no_extrusion_enabled = false", "no_extrusion_enabled = true", 1), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

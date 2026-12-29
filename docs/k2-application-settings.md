@@ -137,9 +137,12 @@ The Print Watch package provides `print-watch/print-watch.cfg`. When the
 bundled default changes, the installer replaces the managed
 `k2-unlocked-services/print-watch.cfg` and transfers the three valid existing
 detector switches: `enabled`, `failed_print_enabled`, and
-`no_extrusion_enabled`. Missing, invalid, or duplicate switches use the new
-default. Other settings, including thresholds and capture paths (even empty
-paths that previously disabled capture), use bundled defaults. The earlier
+`no_extrusion_enabled`. Explicit empty values for
+`failed_print_threshold_capture_dir` and `bed_debris_alert_capture_dir`
+also carry forward, so opting out of local evidence collection remains
+effective. Missing, invalid or duplicate settings use the bundled default.
+Nonempty custom capture paths, thresholds and retention settings are not
+transferred. The earlier
 threshold-only migration remains unchanged. See [Print Watch](k2-print-watch.md).
 
 Use `udisk_device` in `/etc/conf.d/k2-application-settings` to select a
