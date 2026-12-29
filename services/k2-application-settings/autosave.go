@@ -177,7 +177,7 @@ func readActiveSetting(target *os.Root, entry plannedSetting) ([]byte, error) {
 
 func preparePrinterUpdate(target *os.Root, plan []plannedSetting) error {
 	for i, entry := range plan {
-		if (entry.name != "printer.cfg" && entry.name != "printer-overrides.cfg") || entry.existing == nil {
+		if (entry.name != "printer.cfg" && entry.name != "printer-overrides.cfg" && entry.name != "cartographer.cfg") || entry.existing == nil {
 			continue
 		}
 		old, err := readActiveSetting(target, entry)
@@ -198,6 +198,8 @@ func preservePrinterSettings(name string, old, bundled []byte) ([]byte, error) {
 		return preserveAutoSave(old, bundled)
 	case "printer-overrides.cfg":
 		return preserveOverrides(old, bundled)
+	case "cartographer.cfg":
+		return preserveCartographer(old, bundled)
 	default:
 		return bundled, nil
 	}

@@ -1,183 +1,179 @@
 package main
 
 import (
-	"errors"
+	"fmt"
+	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-type overrideSection struct {
-	name, header string
-	fields       map[string]string
-	order        []string
-	last         string
-	indent       int
+// Only these package-owned hardware switches are written by hardware.patch.
+var managedHardware = []string{"dxc2", "micro-swiss-flowtech", "cartographer"}
+
+func hardwareInclude(name string) *regexp.Regexp {
+	return regexp.MustCompile(`^([ \t]*)(#[ \t]*)?(\[include[ \t]+` + regexp.QuoteMeta(name) + `\.cfg\][ \t]*(?:[#;].*)?)$`)
 }
 
-func (section *overrideSection) addLine(raw, line string) error {
-	trimmed := strings.TrimLeft(line, " \t")
-	indent := len(line) - len(trimmed)
-	if section.last != "" && indent > section.indent {
-		section.fields[section.last] += raw
-		return nil
-	}
-	name := ""
-	if option := configOption(trimmed, &name); option != "" {
-		if _, exists := section.fields[option]; !exists {
-			section.order = append(section.order, option)
+type managedField struct{ section, key string }
+
+type fieldValue struct {
+	value string
+	line  int
+	count int
+}
+
+// Parse only option syntax. Invalid/unknown previous contents are not carried
+// into a managed file. Duplicate recognized settings are ambiguous and absent.
+// Commented options are considered only in the new package template.
+func managedFields(lines []string, template bool) (map[managedField]fieldValue, map[string]int) {
+	fields := map[managedField]fieldValue{}
+	headers := map[string]int{}
+	section := ""
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if template && strings.HasPrefix(line, "#") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
 		}
-		section.fields[option] = raw
-		section.last = option
-		section.indent = indent
-	} else {
-		return errors.New("printer-overrides.cfg contains an unrecognized setting")
-	}
-	return nil
-}
-
-func overrideSectionName(line string) string {
-	line = strings.TrimSpace(line)
-	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-		return line[1 : len(line)-1]
-	}
-	return ""
-}
-
-func readOverrideSections(data []byte) ([]*overrideSection, error) {
-	var sections []*overrideSection
-	byName := map[string]*overrideSection{}
-	var current *overrideSection
-	for _, raw := range strings.SplitAfter(string(data), "\n") {
-		line := configLine(raw)
+		line = strings.TrimSpace(configLine(line))
 		if line == "" {
 			continue
 		}
-		raw = strings.TrimSuffix(raw, "\n") + "\n"
-		if name := overrideSectionName(line); name != "" {
-			current = byName[name]
-			if current == nil {
-				current = &overrideSection{name: name, header: raw, fields: map[string]string{}}
-				byName[name] = current
-				sections = append(sections, current)
+		if strings.HasPrefix(line, "[") {
+			section = ""
+			if strings.HasSuffix(line, "]") {
+				section = strings.TrimSpace(line[1 : len(line)-1])
+				headers[section] = i
 			}
-			current.last = ""
 			continue
 		}
-		if current == nil {
-			return nil, errors.New("printer-overrides.cfg contains settings outside a section")
-		}
-		if err := current.addLine(raw, line); err != nil {
-			return nil, err
-		}
-	}
-	return sections, nil
-}
-
-func overrideTemplateLine(raw string) string {
-	if trimmed := strings.TrimLeft(raw, " \t"); strings.HasPrefix(trimmed, "#") {
-		raw = strings.TrimPrefix(trimmed[1:], " ")
-	}
-	return configLine(raw)
-}
-
-type overrideTemplateSection struct {
-	name  string
-	lines []string
-}
-
-func splitOverrideTemplate(data []byte) []overrideTemplateSection {
-	parts := []overrideTemplateSection{{}}
-	for _, raw := range strings.SplitAfter(string(data), "\n") {
-		if raw == "" {
+		at := strings.IndexAny(line, ":=")
+		if section == "" || at < 0 {
 			continue
 		}
-		raw = strings.TrimSuffix(raw, "\n") + "\n"
-		if name := overrideSectionName(overrideTemplateLine(raw)); name != "" {
-			parts = append(parts, overrideTemplateSection{name: name})
-		}
-		parts[len(parts)-1].lines = append(parts[len(parts)-1].lines, raw)
+		key := managedField{section, strings.ToLower(strings.TrimSpace(line[:at]))}
+		prev := fields[key]
+		fields[key] = fieldValue{strings.TrimSpace(line[at+1:]), i, prev.count + 1}
 	}
-	return parts
+	return fields, headers
 }
 
-func mergeOverrideSection(template []string, live *overrideSection) []string {
-	lines := []string{live.header}
-	used := map[string]bool{}
-	skipContinuation := false
-	section := live.name
-	for _, raw := range template[1:] {
-		line := overrideTemplateLine(raw)
-		if line != "" && line[0] != ' ' && line[0] != '\t' {
-			option := configOption(line, &section)
-			value, enabled := live.fields[option]
-			skipContinuation = enabled
-			if enabled {
-				if !used[option] {
-					lines = append(lines, value)
-					used[option] = true
-				}
-				continue
-			}
-		} else if line != "" && skipContinuation {
-			continue
-		}
-		lines = append(lines, raw)
+func validBool(value string) (string, bool) {
+	switch strings.ToLower(value) {
+	case "true", "yes", "on", "1":
+		return "True", true
+	case "false", "no", "off", "0":
+		return "False", true
+	default:
+		return "", false
 	}
-	for _, option := range live.order {
-		if !used[option] {
-			lines = append(lines, live.fields[option])
-		}
-	}
-	return lines
 }
 
-// Klipper expands includes in place. Never reorder active sections across
-// includes just to refresh template comments.
-func activeHeaders(data []byte) []string {
-	var headers []string
-	for _, line := range strings.Split(string(data), "\n") {
-		name := overrideSectionName(configLine(line))
-		if name != "" && (len(headers) == 0 || headers[len(headers)-1] != name || strings.HasPrefix(name, "include ")) {
-			headers = append(headers, name)
-		}
+func setManagedLine(raw, key, value string) string {
+	line := strings.TrimRight(raw, "\r\n")
+	ending := raw[len(line):]
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "#"))
+	comment := ""
+	if at := strings.IndexAny(line, "#;"); at >= 0 {
+		comment = "  " + strings.TrimSpace(line[at:])
 	}
-	return headers
+	return key + ": " + value + comment + ending
 }
 
 func preserveOverrides(old, bundled []byte) ([]byte, error) {
-	sections, err := readOverrideSections(old)
-	if err != nil {
-		return bundled, err
-	}
-	byName := map[string]*overrideSection{}
-	for _, section := range sections {
-		byName[section.name] = section
-	}
-	used := map[string]bool{}
-	var lines []string
-	for _, part := range splitOverrideTemplate(bundled) {
-		if live := byName[part.name]; live != nil && !used[part.name] {
-			lines = append(lines, mergeOverrideSection(part.lines, live)...)
-			used[part.name] = true
-		} else {
-			lines = append(lines, part.lines...)
+	lines := strings.SplitAfter(string(bundled), "\n")
+	previous := strings.SplitAfter(string(old), "\n")
+	for _, name := range managedHardware {
+		include := hardwareInclude(name)
+		count, enabled := 0, false
+		for _, line := range previous {
+			if m := include.FindStringSubmatch(strings.TrimRight(line, "\r\n")); m != nil {
+				count++
+				enabled = m[2] == ""
+			}
 		}
-	}
-	// Keep printer-local sections and includes that are absent from the new template.
-	for _, section := range sections {
-		if !used[section.name] {
-			lines = append(lines, "\n", section.header)
-			for _, option := range section.order {
-				lines = append(lines, section.fields[option])
+		if count != 1 {
+			continue
+		}
+		for i, raw := range lines {
+			line := strings.TrimRight(raw, "\r\n")
+			if m := include.FindStringSubmatch(line); m != nil {
+				prefix := "# "
+				if enabled {
+					prefix = ""
+				}
+				lines[i] = m[1] + prefix + m[3] + raw[len(line):]
 			}
 		}
 	}
-	content := []byte(strings.Join(lines, ""))
-	if !slices.Equal(activeHeaders(old), activeHeaders(content)) {
-		return old, nil
+	// The released template documents one additional supported reader switch.
+	key := managedField{"external_rfid_reader", "enabled"}
+	oldFields, _ := managedFields(previous, false)
+	newFields, newHeaders := managedFields(lines, true)
+	if from, to := oldFields[key], newFields[key]; from.count == 1 && to.count == 1 {
+		if value, ok := validBool(from.value); ok {
+			i := newHeaders[key.section]
+			line := strings.TrimRight(lines[i], "\r\n")
+			lines[i] = "[" + key.section + "]" + lines[i][len(line):]
+			lines[to.line] = setManagedLine(lines[to.line], key.key, value)
+		}
 	}
-	if len(content) > maxDefault {
-		return nil, errors.New("printer-overrides.cfg with local settings exceeds the size limit")
+	return []byte(strings.Join(lines, "")), nil
+}
+
+func managedNumbers(value string, count int) ([]float64, bool) {
+	parts := strings.Split(value, ",")
+	if len(parts) != count {
+		return nil, false
 	}
-	return content, nil
+	result := make([]float64, count)
+	for i, part := range parts {
+		n, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, false
+		}
+		result[i] = n
+	}
+	return result, true
+}
+
+// These four fields are the only Cartographer values accepted by hardware.patch.
+// Offsets and scan bounds form one geometry tuple; avoid mixing a damaged or
+// partial old tuple with the new model defaults.
+func preserveCartographer(old, bundled []byte) ([]byte, error) {
+	lines := strings.SplitAfter(string(bundled), "\n")
+	previous, _ := managedFields(strings.SplitAfter(string(old), "\n"), false)
+	defaults, _ := managedFields(lines, false)
+	keys := []managedField{{"cartographer", "x_offset"}, {"cartographer", "y_offset"}, {"bed_mesh", "mesh_min"}, {"bed_mesh", "mesh_max"}}
+	values := make([][]float64, len(keys))
+	fallback := make([][]float64, len(keys))
+	for i, key := range keys {
+		count := 1
+		if i >= 2 {
+			count = 2
+		}
+		from, to := previous[key], defaults[key]
+		value, ok := managedNumbers(from.value, count)
+		if from.count != 1 || to.count != 1 || !ok {
+			return bundled, nil
+		}
+		values[i] = value
+		fallback[i], _ = managedNumbers(to.value, count)
+	}
+	if values[2][0] >= values[3][0] || values[2][1] >= values[3][1] {
+		return bundled, nil
+	}
+	for i, key := range keys {
+		value := values[i]
+		formatted := strconv.FormatFloat(value[0], 'f', -1, 64)
+		if len(value) == 2 {
+			formatted = fmt.Sprintf("%g, %g", value[0], value[1])
+		}
+		if !slices.Equal(value, fallback[i]) {
+			to := defaults[key]
+			lines[to.line] = setManagedLine(lines[to.line], key.key, formatted)
+		}
+	}
+	return []byte(strings.Join(lines, "")), nil
 }

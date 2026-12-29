@@ -55,10 +55,10 @@ func TestScopedSettingsRestoreAndUpdateOnlyChangedDefaults(t *testing.T) {
 	writeConfig(t, f.defaults, "klipper/cartographer-K2Plus.cfg", "new plus probe")
 	writeConfig(t, f.defaults, "klipper/printer-overrides.cfg", "# new template\n# [box]\n# cut_pos_x: -6.0\n")
 	apply()
-	expectConfig(t, f.target, "printer.cfg", "user printer")
+	expectConfig(t, f.target, "printer.cfg", "plus")
 	expectConfig(t, f.target, "cartographer-macros.cfg", "macro v2")
-	expectConfig(t, f.target, "printer-overrides.cfg", "# new template\n[box]\ncut_pos_x: -7.25\n")
-	expectConfig(t, f.target, "cartographer.cfg", "user coil offsets and serial")
+	expectConfig(t, f.target, "printer-overrides.cfg", "# new template\n# [box]\n# cut_pos_x: -6.0\n")
+	expectConfig(t, f.target, "cartographer.cfg", "new plus probe")
 	expectConfig(t, f.target, "moonraker.conf", "user moonraker")
 	backupEntries, err := fs.ReadDir(f.backups.FS(), ".")
 	if err != nil || len(backupEntries) != 1 {
