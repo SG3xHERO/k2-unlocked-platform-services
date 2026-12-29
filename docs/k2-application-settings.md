@@ -65,15 +65,18 @@ The model changes only the source.
    incomplete or malformed saved block stops the update before files are
    replaced. This applies to both scoped package updates and the older
    version-based installer.
-   For `printer-overrides.cfg`, it installs the new template with the
-   previously enabled includes and settings enabled again. Local values,
-   multiline settings and sections absent from the template are retained;
-   optional entries remain commented unless previously enabled. The template's
-   updated comments and new hardware choices become available without losing
-   the printer's selections.
-   Existing `cartographer.cfg` is preserved because it contains printer-local
-   hardware settings and calibration. A missing Cartographer file is installed
-   from the current model's bundled profile.
+   On a Config package update, it rebuilds the managed printer settings from
+   the new defaults, even if individual template files have not changed.
+   `printer-overrides.cfg` carries over only the supported DXC2, FlowTech and
+   Cartographer include selections and a valid explicit side-panel RFID
+   setting. `cartographer.cfg` carries over the four supported editable
+   fields: `x_offset`, `y_offset`, `mesh_min` and `mesh_max`. Other fields use
+   the new model defaults. Invalid or ambiguous settings use bundled defaults; the four Cartographer
+   fields are transferred together as a validated geometry tuple.
+   Arbitrary custom overrides are not migrated; the verified upgrade backup
+   retains the previous files for manual review. Ordinary boots with unchanged
+   packages do not rewrite existing settings. A missing file receives the
+   current model's defaults.
 6. It records the applied version on rootfs after every mapped file is installed.
 
 ## Firmware upgrades

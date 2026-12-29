@@ -211,14 +211,24 @@ const newPrintThreshold = "\nfailed_print_threshold=0.67\n"
 func changesForScope(target *os.Root, plan []plannedSetting, previous map[string]string, explicit bool) ([]settingChange, map[string]string, error) {
 	var changes []settingChange
 	next := map[string]string{}
+	// A Config APK trigger is an explicit update of the printer scope, even
+	// if individual defaults did not change. Recover an interrupted package
+	// update on boot when the recorded bundled digests differ. Ordinary boots
+	// and unrelated scope upgrades must not rewrite printer settings.
+	printerScope, printerChanged := false, false
+	for _, entry := range plan {
+		printerScope = printerScope || entry.name == "printer.cfg"
+		printerChanged = printerChanged || (previous[entry.name] != "" && previous[entry.name] != settingsDigest(entry.content))
+	}
+	rebuildPrinter := printerScope && (explicit || printerChanged)
 	for _, entry := range plan {
 		digest := settingsDigest(entry.content)
 		next[entry.name] = digest
-		// These printer-local files contain user tuning or calibration and are not replaceable defaults.
-		preserved := entry.name == "k2-unlocked-services/timelapse.cfg" || entry.name == "cartographer.cfg"
+		// Timelapse is an independent user-local settings file.
+		preserved := entry.name == "k2-unlocked-services/timelapse.cfg"
 		changed := previous != nil && previous[entry.name] != "" && previous[entry.name] != digest
 		migratePrint := printThresholdUpgrade(entry, previous[entry.name])
-		if entry.existing != nil && !migratePrint && (preserved || (!changed && !(explicit && previous[entry.name] == ""))) {
+		if entry.existing != nil && !migratePrint && (preserved || (!rebuildPrinter && !changed && !(explicit && previous[entry.name] == ""))) {
 			continue
 		}
 		change := settingChange{entry: entry}
