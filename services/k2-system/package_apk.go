@@ -314,9 +314,10 @@ func (p *platform) klipperUpdateStatus(firmware bool) (printerStatus, error) {
 	}
 	objects := `"extruder":["target","power"],"heater_bed":["target","power"],"heater_generic chamber_heater":["target","power"],
 		"webhooks":["state"],"print_stats":["state"],"virtual_sdcard":["is_active"],"pause_resume":["is_paused"],"print_watch":["print_active","startup_retry_pending"],"idle_timeout":["state"],"motor_control":["motor_ready","is_homing"],
-		"configfile":["save_config_pending"],"k2_cfs":["change_pending","filament_activity"]`
+		"configfile":["save_config_pending"],"k2_cfs":["change_pending","filament_activity"],
+        "box":["operation","filament_prompt"],"box_api":["active_request_id"]`
 	if firmware {
-		objects += `,"filament_switch_sensor filament_sensor":["filament_detected"],"box":["operation"],"box_api":["active_request_id"]`
+		objects += `,"filament_switch_sensor filament_sensor":["filament_detected"]`
 	}
 	_, err = io.WriteString(c, `{"id":1,"method":"objects/query","params":{"objects":{`+objects+`}}}`+"\x03")
 	if err != nil {

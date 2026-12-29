@@ -110,6 +110,10 @@ func TestUpdateReadinessExplainsBlockersWithoutSaving(t *testing.T) {
 		{"error", "print error", func(s *printerStatus) { s.Status.PrintStats.State = "error" }},
 		{"homing", "homing", func(s *printerStatus) { s.Status.Motor.Homing = true }},
 		{"filament", "filament change", func(s *printerStatus) { s.Status.CFS.Pending = true }},
+		{"external prestart attendance", "print to finish", func(s *printerStatus) { s.Status.Box.Prompt.Start = true; s.Status.Box.Prompt.Kind = "insert" }},
+		{"manual attendance", "filament change", func(s *printerStatus) { s.Status.Box.Prompt.Kind = "pull" }},
+		{"box operation", "filament change", func(s *printerStatus) { s.Status.Box.Operation.State = "running" }},
+		{"box API reservation", "filament change", func(s *printerStatus) { s.Status.BoxAPI.Active = "request" }},
 		{"loading", "filament change", func(s *printerStatus) { s.Status.CFS.Activity.Action = "load" }},
 		{"unloading", "filament change", func(s *printerStatus) { s.Status.CFS.Activity.Action = "unload" }},
 		{"operation", "current operation", func(s *printerStatus) { s.Status.Idle.State = "Printing" }},
@@ -254,7 +258,7 @@ func TestPackagesCheckKnownActivityEvenWhenKlipperIsNotReady(t *testing.T) {
 }
 
 func TestActivePrintGatesHardwareAndUpdateBeforeIdleStateChanges(t *testing.T) {
-	for _, value := range []string{"virtual_sdcard", "pause_resume", "print_watch", "startup_retry"} {
+	for _, value := range []string{"virtual_sdcard", "pause_resume", "print_watch", "startup_retry", "external_start", "box_running", "box_api", "manual_attendance"} {
 		t.Run(value, func(t *testing.T) {
 			s := readyUpdateStatus()
 			switch value {
@@ -266,6 +270,14 @@ func TestActivePrintGatesHardwareAndUpdateBeforeIdleStateChanges(t *testing.T) {
 				s.Status.PrintWatch.Active = true
 			case "startup_retry":
 				s.Status.PrintWatch.StartupRetry = true
+			case "external_start":
+				s.Status.Box.Prompt.Start = true
+			case "box_running":
+				s.Status.Box.Operation.State = "running"
+			case "box_api":
+				s.Status.BoxAPI.Active = "request"
+			case "manual_attendance":
+				s.Status.Box.Prompt.Kind = "pull"
 			}
 			if idle(s) || updateBlockReason(s, false) == "" || updateBlockReason(s, true) == "" {
 				t.Fatalf("accepted active job: %+v", s)
@@ -289,8 +301,8 @@ func TestPackageRepairFallbackRejectsLiveNativePrint(t *testing.T) {
 	}
 	defer listener.Close()
 	p := platform{runtime: runtime}
-	for _, active := range []bool{true, false} {
-		go func(active bool) {
+	for _, activity := range []string{"sd", "external_start", "manual_attendance", "box_operation", "box_api", ""} {
+		go func(activity string) {
 			c, err := listener.Accept()
 			if err != nil {
 				return
@@ -299,20 +311,26 @@ func TestPackageRepairFallbackRejectsLiveNativePrint(t *testing.T) {
 			c.SetDeadline(time.Now().Add(time.Second))
 			b := make([]byte, 4096)
 			n, _ := c.Read(b)
-			if !strings.Contains(string(b[:n]), `"virtual_sdcard":["is_active"]`) {
+			if !strings.Contains(string(b[:n]), `"virtual_sdcard":["is_active"]`) ||
+				!strings.Contains(string(b[:n]), `"box":["operation","filament_prompt"]`) {
 				t.Error("native update guard did not query SD activity")
 			}
 			msg := map[string]any{"id": 1, "result": map[string]any{"status": map[string]any{
-				"virtual_sdcard": map[string]any{"is_active": active},
-				"print_stats":    map[string]any{"state": "standby"},
-				"idle_timeout":   map[string]any{"state": "Idle"},
+				"virtual_sdcard": map[string]any{"is_active": activity == "sd"},
+				"box": map[string]any{"filament_prompt": map[string]any{
+					"start": activity == "external_start",
+					"kind":  map[string]string{"external_start": "insert", "manual_attendance": "pull"}[activity],
+				}, "operation": map[string]any{"state": map[string]string{"box_operation": "running"}[activity]}},
+				"box_api":      map[string]any{"active_request_id": map[string]string{"box_api": "request"}[activity]},
+				"print_stats":  map[string]any{"state": "standby"},
+				"idle_timeout": map[string]any{"state": "Idle"},
 			}}}
 			raw, _ := json.Marshal(msg)
 			c.Write(append(raw, 3))
-		}(active)
+		}(activity)
 		_, err := p.prepareUpdate(t.Context(), false)
-		if (err != nil) != active {
-			t.Fatalf("active=%v err=%v", active, err)
+		if (err != nil) != (activity != "") {
+			t.Fatalf("activity=%v err=%v", activity, err)
 		}
 	}
 }

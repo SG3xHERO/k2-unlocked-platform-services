@@ -25,6 +25,8 @@ var firmwareStates = []struct {
 	{"loaded", `,"filament_switch_sensor filament_sensor":{"filament_detected":true}`, "filament_loaded"},
 	{"unloading", clearSensor + `,"box":{"operation":{"state":"running","kind":"unload"}}`, "printer_busy"},
 	{"request active", clearSensor + `,"box_api":{"active_request_id":"abc:1"}`, "printer_busy"},
+	{"external prestart prompt", clearSensor + `,"box":{"filament_prompt":{"kind":"insert","start":true}}`, "printer_busy"},
+	{"manual attendance", clearSensor + `,"box":{"filament_prompt":{"kind":"pull","start":false}}`, "printer_busy"},
 	{"legacy unload", clearSensor + `,"k2_cfs":{"filament_activity":{"action":"unload"}}`, "printer_busy"},
 	{"no CFS", clearSensor, ""},
 	{"idle CFS", clearSensor + `,"box":{"operation":null},"box_api":{"active_request_id":null}`, ""},
@@ -42,7 +44,7 @@ func TestFirmwareFilamentPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
-				if q.Get(filamentSensor) != "filament_detected" || q.Get("box") != "operation" || q.Get("box_api") != "active_request_id" {
+				if q.Get(filamentSensor) != "filament_detected" || q.Get("box") != "operation,filament_prompt" || q.Get("box_api") != "active_request_id" {
 					t.Error("missing filament checks", q)
 				}
 				fmt.Fprint(w, firmwarePrinterReply(tc.fields))
@@ -96,8 +98,8 @@ func TestFirmwareFilamentHandoff(t *testing.T) {
 			if err = json.Unmarshal(raw[:len(raw)-1], &req); err != nil {
 				t.Fatal(err)
 			}
-			for object, field := range map[string]string{filamentSensor: "filament_detected", "box": "operation", "box_api": "active_request_id"} {
-				if fields := req.Params.Objects[object]; len(fields) != 1 || fields[0] != field {
+			for object, field := range map[string]string{filamentSensor: "filament_detected", "box": "operation,filament_prompt", "box_api": "active_request_id"} {
+				if fields := req.Params.Objects[object]; strings.Join(fields, ",") != field {
 					t.Error("missing", object, field)
 				}
 			}

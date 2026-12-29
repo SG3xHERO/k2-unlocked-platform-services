@@ -201,6 +201,10 @@ type printerStatus struct {
 		} `json:"filament_switch_sensor filament_sensor"`
 		Box struct {
 			Operation struct{ State string }
+			Prompt    struct {
+				Start bool
+				Kind  string
+			} `json:"filament_prompt"`
 		}
 		BoxAPI struct {
 			Active string `json:"active_request_id"`
@@ -226,9 +230,9 @@ func (p *platform) queryPrinterFields(ctx context.Context, firmwareInstall, hard
 	if hardwareSettings {
 		fields += ",settings"
 	}
-	path := "/printer/objects/query?webhooks&print_stats&virtual_sdcard=is_active&pause_resume=is_paused&print_watch=print_active,startup_retry_pending&idle_timeout&motor_control=motor_ready,is_homing&configfile=" + fields + "&k2_cfs"
+	path := "/printer/objects/query?webhooks&print_stats&virtual_sdcard=is_active&pause_resume=is_paused&print_watch=print_active,startup_retry_pending&idle_timeout&motor_control=motor_ready,is_homing&configfile=" + fields + "&k2_cfs&box=operation,filament_prompt&box_api=active_request_id"
 	if firmwareInstall {
-		path += "&filament_switch_sensor%20filament_sensor=filament_detected&box=operation&box_api=active_request_id"
+		path += "&filament_switch_sensor%20filament_sensor=filament_detected"
 	}
 	err := p.moon(ctx, http.MethodGet, path, &result)
 	return result, err
@@ -247,7 +251,15 @@ func idle(s printerStatus) bool {
 func activePrint(s printerStatus) bool {
 	v := s.Status
 	return v.PrintStats.State == "printing" || v.PrintStats.State == "paused" ||
-		v.VirtualSD.Active || v.PauseResume.Paused || v.PrintWatch.Active || v.PrintWatch.StartupRetry
+		v.VirtualSD.Active || v.PauseResume.Paused || v.PrintWatch.Active || v.PrintWatch.StartupRetry ||
+		v.Box.Prompt.Start
+}
+
+func filamentOperationActive(s printerStatus) bool {
+	v := s.Status
+	return v.Box.Operation.State == "running" || v.Box.Prompt.Kind != "" ||
+		v.BoxAPI.Active != "" || v.CFS.Pending || v.CFS.Activity.Action == "load" ||
+		v.CFS.Activity.Action == "unload" || v.CFS.Activity.Action == "rfid_refresh"
 }
 
 func idleBlocker(s printerStatus) string {
@@ -264,7 +276,7 @@ func idleBlocker(s printerStatus) string {
 	default:
 		return "Can't check the print status. Try again."
 	}
-	if s.Status.CFS.Pending || s.Status.CFS.Activity.Action == "load" || s.Status.CFS.Activity.Action == "unload" {
+	if filamentOperationActive(s) {
 		return "Wait for the filament change to finish."
 	}
 	switch s.Status.Idle.State {

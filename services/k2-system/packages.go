@@ -136,7 +136,7 @@ func (p *platform) setPackageAutomatic(ctx context.Context, a automaticPackages)
 	if statusErr != nil {
 		status, statusErr = p.klipperUpdateStatus(false)
 	}
-	if statusErr == nil && (activePrint(status) || status.Status.Idle.State == "Printing") {
+	if statusErr == nil && (activePrint(status) || filamentOperationActive(status) || status.Status.Idle.State == "Printing") {
 		return nil, operationError{"printer_busy", "Wait for the print or current operation to finish before changing update settings."}
 	}
 	path := p.autoFile()

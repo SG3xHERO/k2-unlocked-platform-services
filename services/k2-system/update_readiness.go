@@ -24,7 +24,7 @@ func updateBlockReason(s printerStatus, firmware bool) string {
 		return "Wait for homing to finish before updating."
 	case firmware && !v.Motor.Ready:
 		return "Wait for the printer motors to become ready before updating."
-	case v.CFS.Pending || v.CFS.Activity.Action == "load" || v.CFS.Activity.Action == "unload":
+	case filamentOperationActive(s):
 		return "Wait for the filament change to finish before updating."
 	}
 	s.Status.Config.Pending = false

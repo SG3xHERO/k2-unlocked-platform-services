@@ -14,7 +14,7 @@ func TestReadinessQueriesAvoidFullSettings(t *testing.T) {
 		if got := r.URL.Query().Get("configfile"); got != "save_config_pending" {
 			t.Errorf("readiness requested configfile=%q", got)
 		}
-		for key, expected := range map[string]string{"virtual_sdcard": "is_active", "pause_resume": "is_paused", "print_watch": "print_active,startup_retry_pending"} {
+		for key, expected := range map[string]string{"virtual_sdcard": "is_active", "pause_resume": "is_paused", "print_watch": "print_active,startup_retry_pending", "box": "operation,filament_prompt", "box_api": "active_request_id"} {
 			if got := r.URL.Query().Get(key); got != expected {
 				t.Errorf("%s=%q", key, got)
 			}
