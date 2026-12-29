@@ -24,7 +24,11 @@ func (s *service) monitor(ctx context.Context, cancel context.CancelFunc, done c
 	var loopErr error
 	defer func() { s.finishMonitor(done, runner, startedAt, loopErr) }()
 	warnings := 0
-	var previousWarning []byte
+	var previousWarning capturedEvidence
+	var runID string
+	if state.enabled {
+		runID = evidenceID()
+	}
 	alertCapturePending := s.config.AlertCaptureDir != ""
 	number := 0
 	for ctx.Err() == nil {
@@ -37,7 +41,7 @@ func (s *service) monitor(ctx context.Context, cancel context.CancelFunc, done c
 				log.Printf("bed rise camera request failed, retrying: %v", err)
 			}
 			loopErr = err
-			warnings, previousWarning = 0, nil
+			warnings, previousWarning = 0, capturedEvidence{}
 			// Retry timeouts immediately but throttle fast failures such as HTTP 503.
 			if delay := 250*time.Millisecond - time.Since(requestedAt); delay > 0 {
 				select {
@@ -62,19 +66,19 @@ func (s *service) monitor(ctx context.Context, cancel context.CancelFunc, done c
 		s.recordFrame(frame)
 		if frame.Score < s.config.Threshold {
 			warnings = 0
-			previousWarning = nil
+			previousWarning = capturedEvidence{}
 			continue
 		}
 		warnings++
 		if warnings == 1 && alertCapturePending {
-			previousWarning = frameData
+			previousWarning = capturedEvidence{trace: frame, data: frameData}
 		}
 		if warnings == 2 {
 			loopErr = s.reportDetection(ctx, startedAt, frame)
 			if alertCapturePending {
 				alertCapturePending = false
-				s.saveAlertCapture([2][]byte{previousWarning, frameData})
-				previousWarning = nil
+				s.saveAlertCapture(runID, []capturedEvidence{previousWarning, {trace: frame, data: frameData}})
+				previousWarning = capturedEvidence{}
 			}
 			if !s.config.ObserveOnly {
 				return
@@ -84,17 +88,17 @@ func (s *service) monitor(ctx context.Context, cancel context.CancelFunc, done c
 	}
 }
 
-func (s *service) saveAlertCapture(frames [2][]byte) {
+func (s *service) saveAlertCapture(runID string, frames []capturedEvidence) {
 	s.mu.Lock()
-	alert := s.metrics
+	accepted := s.metrics.NotifyAccepted
 	s.mu.Unlock()
-	dir, err := saveNV12Alert(s.config.AlertCaptureDir, s.config.Threshold, alert, frames)
-	if err != nil {
-		log.Printf("bed debris alert capture failed: %v", err)
+	summary := evidenceSummary{ModelType: "bed-debris", ModelSHA256: modelIdentity(s.config.ModelPath), RunID: runID, Event: "confirmed", Threshold: s.config.Threshold, Confirmed: true, NotifyAccepted: accepted}
+	if err := s.saveEvidence(summary, frames); err != nil {
+		logEvidenceError(err)
 		return
 	}
 	s.mu.Lock()
-	s.metrics.AlertCaptureDir = dir
+	s.metrics.AlertCaptureDir = evidenceRoot + "/alerts"
 	s.mu.Unlock()
 }
 

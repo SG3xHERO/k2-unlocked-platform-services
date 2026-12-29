@@ -255,6 +255,13 @@ func (a *agent) updateSubscribedPrint(raw json.RawMessage, snapshot bool) error 
 			log.Printf("failed print monitoring could not reattach: %v", err)
 		}
 	}
+	if current := status.Stats.Info.CurrentLayer; current > 0 {
+		a.service.mu.Lock()
+		if session := a.service.printing; session != nil {
+			session.actualLayer = current
+		}
+		a.service.mu.Unlock()
+	}
 	if current := status.Stats.Info.CurrentLayer; current > a.lastPrintLayer {
 		a.lastPrintLayer = current
 		if state == "printing" {

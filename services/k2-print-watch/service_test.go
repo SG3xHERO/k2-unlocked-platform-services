@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -48,6 +49,7 @@ func TestMonitoringReportsAfterConsecutiveWarnings(t *testing.T) {
 		AlertCaptureDir:   filepath.Join(dir, "capture"),
 		CPUTicksPerSecond: 100}
 	s := newService(c)
+	configureTestEvidence(t, s, filepath.Join(dir, "capture"))
 	started, err := s.start(context.Background())
 	if err != nil || !started {
 		t.Fatalf("start: %v, %v", started, err)
@@ -98,6 +100,7 @@ func TestRejectedNotificationIsNotReportedAsAccepted(t *testing.T) {
 		ResultTimeoutMS: 1000, ModelLoadTimeoutMS: 1000, Enabled: true,
 		AlertCaptureDir: filepath.Join(dir, "capture")}
 	s := newService(c)
+	configureTestEvidence(t, s, filepath.Join(dir, "capture"))
 	if started, err := s.start(context.Background()); err != nil || !started {
 		t.Fatalf("start: %v, %v", started, err)
 	}
@@ -109,15 +112,19 @@ func TestRejectedNotificationIsNotReportedAsAccepted(t *testing.T) {
 	if got.Alerts != 1 || got.NotifyAccepted || got.NotifyError != "endpoint did not accept event" {
 		t.Fatalf("rejected notification reported incorrectly: %+v", got)
 	}
-	data, err := os.ReadFile(filepath.Join(got.AlertCaptureDir, "summary.json"))
+	archive, err := zip.OpenReader(filepath.Join(dir, "capture", "alerts", latestBedAlert))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved struct {
-		Metrics metrics `json:"metrics"`
+	defer archive.Close()
+	r, err := archive.Open("summary.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &saved); err != nil || saved.Metrics.NotifyAccepted || saved.Metrics.NotifyError != got.NotifyError {
-		t.Fatalf("incorrect saved summary: %+v, %v", saved, err)
+	defer r.Close()
+	var saved evidenceSummary
+	if err = json.NewDecoder(r).Decode(&saved); err != nil || saved.NotifyAccepted || !saved.Confirmed {
+		t.Fatalf("incorrect saved notification status: %+v, %v", saved, err)
 	}
 }
 
@@ -168,6 +175,7 @@ func TestObserveOnlySuppressesNotification(t *testing.T) {
 		ModelLoadTimeoutMS: 1000, Enabled: true, ObserveOnly: true,
 		AlertCaptureDir: filepath.Join(dir, "capture")}
 	s := newService(c)
+	configureTestEvidence(t, s, filepath.Join(dir, "capture"))
 	if started, err := s.start(context.Background()); err != nil || !started {
 		t.Fatalf("start: %v, %v", started, err)
 	}
@@ -181,8 +189,13 @@ func TestObserveOnlySuppressesNotification(t *testing.T) {
 	if got := s.status().Metrics; got.Frames != 4 || got.Alerts != 2 || notifications.Load() != 0 {
 		t.Fatalf("observation: %+v, notifications %d", got, notifications.Load())
 	}
-	if files, err := filepath.Glob(filepath.Join(s.status().Metrics.AlertCaptureDir, "frame-*.nv12")); err != nil || len(files) != 2 {
-		t.Fatalf("bed-alert capture stopped inference or saved more than the triggering pair: %v, %v", files, err)
+	archive, err := zip.OpenReader(filepath.Join(dir, "capture", "alerts", latestBedAlert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if len(archive.File) != 3 {
+		t.Fatalf("expected exact first pair + metadata, got %d", len(archive.File))
 	}
 }
 
@@ -255,4 +268,23 @@ exec cat >/dev/null
 	}
 	t.Cleanup(func() { s.end(context.Background()) })
 	return s
+}
+
+func configureTestEvidence(t *testing.T, s *service, path string) {
+	t.Helper()
+	for _, suffix := range []string{".param", ".bin"} {
+		if err := os.WriteFile(s.config.ModelPath+suffix, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.evidenceOpen = func() (*evidenceStore, error) {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return nil, err
+		}
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		return &evidenceStore{root: root, space: func(*os.Root) (uint64, error) { return 1 << 30, nil }}, nil
+	}
 }

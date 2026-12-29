@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -77,7 +78,7 @@ func TestFailedPrintThresholdCapture(t *testing.T) {
 	}{
 		{"unconfirmed", false, 2, 1, false},
 		{"confirmed", true, 2, 2, false},
-		{"frame-limit", true, 1, 1, false},
+		{"confirmed-prior-limit-does-not-drop-alert", true, 1, 2, false},
 		{"unavailable-storage", true, 2, 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -108,11 +109,11 @@ func TestFailedPrintThresholdCapture(t *testing.T) {
 			if status.Active || status.Frames != 2 || status.Alerts != alerts || status.ThresholdCapturedFrames != test.saved {
 				t.Fatalf("unexpected status: %+v", status)
 			}
-			if (status.ThresholdCaptureError != "") != (test.storageError || test.limit == 1) {
+			if (status.ThresholdCaptureError != "") != test.storageError {
 				t.Fatalf("unexpected capture error: %+v", status)
 			}
 			if test.saved > 0 {
-				checkThresholdPrintFiles(t, status, test.saved)
+				checkThresholdPrintFiles(t, s, test.saved)
 			}
 		})
 	}
@@ -155,33 +156,73 @@ func thresholdPrintFixture(t *testing.T, confirmed bool, limit int, storageError
 		PrintThresholdCaptureDir: captureDir, CaptureMaxFrames: limit,
 		CameraTimeoutMS: 1000, PrintInferenceTimeoutMS: 1000, ModelLoadTimeoutMS: 1000, ResultTimeoutMS: 1000,
 	})
-	s.thresholdOpen = func(path string) (*thresholdCapture, error) {
+	s.evidenceOpen = func() (*evidenceStore, error) {
 		if storageError {
 			return nil, fmt.Errorf("UDISK unavailable")
 		}
-		root, err := os.OpenRoot(path)
+		root, err := os.OpenRoot(captureDir)
 		if err != nil {
 			return nil, err
 		}
-		return newThresholdCapture(root, path, func(*os.Root) (uint64, error) { return 1 << 30, nil })
+		return &evidenceStore{root: root, space: func(*os.Root) (uint64, error) { return 1 << 30, nil }}, nil
 	}
 	return s
 }
 
-func checkThresholdPrintFiles(t *testing.T, status failedPrintStatus, count int) {
+func checkThresholdPrintFiles(t *testing.T, s *service, count int) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(status.ThresholdCaptureDir, "*.nv12"))
-	if err != nil || len(files) != count {
-		t.Fatalf("saved frames: %v, %v", files, err)
+	store, err := s.evidenceOpen()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil || !bytes.Equal(data, bytes.Repeat([]byte{byte(i + 1)}, nv12FrameSize)) {
-			t.Fatalf("incorrect saved input: bytes=%d, %v", len(data), err)
+	defer store.root.Close()
+	var frames int
+	for _, bucket := range []string{"samples", "alerts"} {
+		dir, err := store.root.Open(bucket)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := dir.ReadDir(-1)
+		dir.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			f, err := store.root.Open(bucket + "/" + entry.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, _ := f.Stat()
+			archive, err := zip.NewReader(f, info.Size())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, member := range archive.File {
+				if member.Name == "summary.json" {
+					continue
+				}
+				r, err := member.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(r)
+				r.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				frames++
+				if !bytes.Equal(raw, bytes.Repeat([]byte{byte(frames)}, nv12FrameSize)) {
+					t.Fatalf("wrong input %s", member.Name)
+				}
+			}
+			f.Close()
 		}
 	}
-	if _, err := os.Stat(filepath.Join(status.ThresholdCaptureDir, "summary.json")); err != nil {
-		t.Fatal(err)
+	if frames != count {
+		t.Fatalf("saved %d frames want %d", frames, count)
 	}
 }
 
@@ -225,6 +266,21 @@ printf '\000\000\000\100'
 		AlertCaptureDir: captureRoot, ResultURL: result.URL, Enabled: true, Threshold: 0.75,
 		CameraTimeoutMS: 1000, InferenceTimeoutMS: 1000, ModelLoadTimeoutMS: 1000, ResultTimeoutMS: 1000,
 	})
+	s.evidenceOpen = func() (*evidenceStore, error) {
+		if err := os.MkdirAll(captureRoot, 0700); err != nil {
+			return nil, err
+		}
+		root, err := os.OpenRoot(captureRoot)
+		if err != nil {
+			return nil, err
+		}
+		return &evidenceStore{root: root, space: func(*os.Root) (uint64, error) { return 1 << 30, nil }}, nil
+	}
+	for _, suffix := range []string{".param", ".bin"} {
+		if err := os.WriteFile(s.config.ModelPath+suffix, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if started, err := s.start(context.Background()); err != nil || !started {
 		t.Fatalf("start: %t, %v", started, err)
 	}
@@ -237,26 +293,33 @@ printf '\000\000\000\100'
 	if status.Active || captured.Frames != 3 || !captured.NotifyAccepted || captured.AlertCaptureDir == "" {
 		t.Fatalf("missing NV12 capture: %+v", status)
 	}
-	for i, name := range []string{"frame-0002.nv12", "frame-0003.nv12"} {
-		data, err := os.ReadFile(filepath.Join(captured.AlertCaptureDir, name))
-		if err != nil || !bytes.Equal(data, bytes.Repeat([]byte{byte(i + 2)}, nv12FrameSize)) {
-			t.Fatalf("%s: wrong captured data: size=%d error=%v", name, len(data), err)
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(captured.AlertCaptureDir, "summary.json"))
+	file, err := zip.OpenReader(filepath.Join(captureRoot, "alerts", latestBedAlert))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var summary struct {
-		Threshold float64 `json:"threshold"`
-		Metrics   metrics `json:"metrics"`
+	defer file.Close()
+	for i, name := range []string{"frame-0002.nv12", "frame-0003.nv12"} {
+		r, err := file.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(r)
+		r.Close()
+		if err != nil || !bytes.Equal(data, bytes.Repeat([]byte{byte(i + 2)}, nv12FrameSize)) {
+			t.Fatalf("wrong input %s", name)
+		}
 	}
-	if err := json.Unmarshal(data, &summary); err != nil {
+	r, err := file.Open("summary.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	frames := summary.Metrics.AlertFrames
-	if summary.Threshold != 0.75 || !summary.Metrics.NotifyAccepted || len(frames) != 2 ||
-		frames[0].Number != 2 || frames[1].Number != 3 || frames[0].Score < 0.75 || frames[1].Score < 0.75 {
+	defer r.Close()
+	var summary evidenceSummary
+	if err = json.NewDecoder(r).Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Threshold != 0.75 || !summary.NotifyAccepted || !summary.Confirmed || len(summary.Frames) != 2 ||
+		summary.Frames[0].Number != 2 || summary.Frames[1].Number != 3 || len(summary.ModelSHA256) != 64 {
 		t.Fatalf("wrong capture metadata: %+v", summary)
 	}
 }

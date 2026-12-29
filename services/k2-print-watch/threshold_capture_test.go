@@ -1,167 +1,367 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
-	"errors"
+	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
-func testThresholdCapture(t *testing.T, path string, space func(*os.Root) (uint64, error)) *thresholdCapture {
+func testEvidence(t *testing.T) (*evidenceStore, string) {
 	t.Helper()
-	if space == nil {
-		space = func(*os.Root) (uint64, error) { return 1 << 30, nil }
-	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	capture, err := newThresholdCapture(root, path, space)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return capture
-}
-
-func TestThresholdCaptureWritesExactInputAndMetadata(t *testing.T) {
-	format := "nv12"
-	c := testThresholdCapture(t, t.TempDir(), nil)
-	data := bytes.Repeat([]byte{123}, nv12FrameSize)
-	frame := frameTrace{Number: 7, FrameFormat: format, FrameBytes: len(data), Score: .8, RequestedAt: "test-time"}
-	if err := c.recordInput(frame, data, 2); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.close(map[string]int{"frames": 1}); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := os.ReadFile(filepath.Join(c.dir, "frame-0007."+format))
-	if err != nil || !bytes.Equal(saved, data) {
-		t.Fatalf("saved input differs: %v", err)
-	}
-	metadata, err := os.ReadFile(filepath.Join(c.dir, "frames.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got frameTrace
-	if err := json.Unmarshal(metadata, &got); err != nil || got.Score != .8 || got.Number != 7 || got.RequestedAt != frame.RequestedAt || got.ImageFile != "frame-0007."+format {
-		t.Fatalf("metadata = %+v, %v", got, err)
-	}
-	info, err := os.Stat(filepath.Join(c.dir, got.ImageFile))
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("frame permissions: %v, %v", info, err)
-	}
-}
-
-func TestThresholdCaptureLimitsAndWriteFailures(t *testing.T) {
-	for _, reason := range []string{"frames", "budget", "space", "statfs", "write"} {
-		t.Run(reason, func(t *testing.T) {
-			c := testThresholdCapture(t, t.TempDir(), nil)
-			defer c.close(nil)
-			data := bytes.Repeat([]byte{1}, nv12FrameSize)
-			frame := frameTrace{Number: 1, FrameFormat: "nv12"}
-			if err := c.recordInput(frame, data, 1); err != nil {
-				t.Fatal(err)
-			}
-			switch reason {
-			case "budget":
-				c.used = thresholdCaptureBudget - int64(len(data))
-			case "space":
-				c.space = func(*os.Root) (uint64, error) { return thresholdCaptureReserve, nil }
-			case "statfs":
-				c.space = func(*os.Root) (uint64, error) { return 0, errors.New("disk unavailable") }
-			case "write":
-				if err := c.root.Mkdir("frame-0002.nv12", 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			limit := 2
-			if reason == "frames" {
-				limit = 1
-			}
-			frame.Number = 2
-			if err := c.recordInput(frame, data, limit); err == nil {
-				t.Fatal("capture continued past limit/failure")
-			}
-			if c.frames != 1 {
-				t.Fatalf("saved frame count = %d", c.frames)
-			}
-			if reason != "write" {
-				if _, err := c.root.Stat("frame-0002.nv12"); !os.IsNotExist(err) {
-					t.Fatalf("unexpected second input: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestThresholdCaptureRetentionAcrossSessions(t *testing.T) {
 	path := t.TempDir()
-	c := testThresholdCapture(t, path, nil)
-	data := bytes.Repeat([]byte{42}, nv12FrameSize)
-	if err := c.recordInput(frameTrace{Number: 1, FrameFormat: "nv12"}, data, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.close(nil); err != nil {
-		t.Fatal(err)
-	}
-	// A sparse retained file reaches the budget without allocating 128 MiB.
-	old, err := os.Create(filepath.Join(path, "retained.nv12"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Truncate(thresholdCaptureBudget); err != nil {
-		t.Fatal(err)
-	}
-	old.Close()
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newThresholdCapture(root, path, c.space); err == nil || !strings.Contains(err.Error(), "retention budget") {
-		t.Fatalf("retained data ignored: %v", err)
-	}
-	saved, err := os.ReadFile(filepath.Join(c.dir, "frame-0001.nv12"))
-	if err != nil || !bytes.Equal(saved, data) {
-		t.Fatalf("previous capture modified: %q, %v", saved, err)
-	}
+	t.Cleanup(func() { root.Close() })
+	return &evidenceStore{root: root, space: func(*os.Root) (uint64, error) { return 1 << 30, nil }}, path
 }
 
-func TestThresholdCaptureRejectsUnsafeStorage(t *testing.T) {
-	for _, path := range []string{"", "/tmp/print-watch", "/mnt/UDISK/.k2-unlocked/scratch/print-watch/../../tmp", thresholdCaptureBase + "-other/frames"} {
-		if _, err := openThresholdCapture(path); err == nil {
-			t.Fatalf("accepted path %q", path)
+func testEvidenceSummary(model, event string) evidenceSummary {
+	return evidenceSummary{ModelType: model, ModelSHA256: strings.Repeat("a", 64), RunID: evidenceID(),
+		Event: event, Confirmed: event == "confirmed", Threshold: .67}
+}
+
+func testInput(number int, score float64) capturedEvidence {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	return capturedEvidence{trace: frameTrace{Number: number, Score: score, RequestedAt: stamp, ReceivedAt: stamp},
+		data: bytes.Repeat([]byte{byte(number)}, nv12FrameSize), layer: 5, elapsed: time.Minute}
+}
+
+func TestEvidenceRollingAndAlertIndependence(t *testing.T) {
+	store, path := testEvidence(t)
+	bed := testEvidenceSummary("bed-debris", "confirmed")
+	if err := store.save(bed, []capturedEvidence{testInput(1, .8), testInput(2, .9)}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 15; i++ {
+		if err := store.save(testEvidenceSummary("failed-print", "confirmed"), []capturedEvidence{testInput(1, .2), testInput(2, .8), testInput(3, .9)}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	path := t.TempDir()
-	if err := os.Symlink(t.TempDir(), filepath.Join(path, "redirect")); err != nil {
+	for i := 0; i < 85; i++ {
+		if err := store.save(testEvidenceSummary("failed-print", "periodic"), []capturedEvidence{testInput(i+1, .2)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bucket := range []string{"samples", "alerts"} {
+		size, err := evidenceBucketSize(store.root, bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		budget := int64(sampleBudget)
+		if bucket == "alerts" {
+			budget = alertBudget
+		}
+		if size > budget {
+			t.Fatalf("%s size %d exceeds %d", bucket, size, budget)
+		}
+		files, err := os.ReadDir(filepath.Join(path, bucket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if f.Name() == latestBedAlert {
+				continue
+			}
+			if !evidenceName.MatchString(f.Name()) {
+				t.Fatalf("unrecognized file %s", f.Name())
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(path, "alerts", latestBedAlert)); err != nil {
+		t.Fatal("bed alert lost", err)
+	}
+	// Reopened store accounts for files after a restart, retaining actual alerts.
+	reopened, err := os.OpenRoot(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(path)
+	defer reopened.Close()
+	store.root = reopened
+	if err = store.save(testEvidenceSummary("failed-print", "unconfirmed"), []capturedEvidence{testInput(1, .65)}); err != nil {
+		t.Fatal(err)
+	}
+	size, _ := evidenceBucketSize(reopened, "samples")
+	if size > sampleBudget {
+		t.Fatal("rotation not applied after reopening")
+	}
+}
+
+func TestEvidenceAtomicBedAndStorageFailures(t *testing.T) {
+	store, path := testEvidence(t)
+	summary := testEvidenceSummary("bed-debris", "confirmed")
+	data := []capturedEvidence{testInput(1, .8), testInput(2, .9)}
+	if err := store.save(summary, data); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(path, "alerts", latestBedAlert)
+	original, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.space = func(*os.Root) (uint64, error) { return evidenceReserve, nil }
+	if err = store.save(summary, data); err == nil {
+		t.Fatal("accepted low space")
+	}
+	store.space = func(*os.Root) (uint64, error) { return 1 << 30, nil }
+	summary.Threshold = math.NaN()
+	if err = store.save(summary, data); err == nil {
+		t.Fatal("accepted invalid metadata")
+	}
+	after, _ := os.ReadFile(full)
+	if !bytes.Equal(original, after) {
+		t.Fatal("old alert modified after failure")
+	}
+	// Reboot interruption: discard only the known private pending file.
+	pending := filepath.Join(path, "alerts", ".pending-evidence.tmp")
+	if err = os.WriteFile(pending, []byte("interrupted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	summary.Threshold = .67
+	data[0] = testInput(1, .99)
+	if err = store.save(summary, data); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	r, err := z.Open("frame-0002.nv12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(raw, data[1].data) {
+		t.Fatal("wrong retained frame")
+	}
+	if _, err = os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatal("pending archive left")
+	}
+}
+
+func TestEvidenceRejectsUnknownAndUnsafeStorage(t *testing.T) {
+	for _, path := range []string{"", "/tmp/print-watch", "/mnt/UDISK/.k2-unlocked/scratch/print-watch/../../tmp", thresholdCaptureBase + "-other/frames"} {
+		if _, err := openCaptureRoot(path); err == nil {
+			t.Fatalf("accepted %q", path)
+		}
+	}
+	store, path := testEvidence(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(path, "samples")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.save(testEvidenceSummary("failed-print", "periodic"), []capturedEvidence{testInput(1, .2)}); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}
+
+func makeLegacy(t *testing.T, path string, index, frames int, actual, complete bool) string {
+	t.Helper()
+	name := "failed-print-threshold-" + strings.ToUpper(evidenceID())
+	dir := filepath.Join(path, name)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	for i := 1; i <= frames; i++ {
+		file := fmt.Sprintf("frame-%04d.nv12", i)
+		f, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = f.Truncate(nv12FrameSize); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		_ = json.NewEncoder(&lines).Encode(frameTrace{Number: i, FrameFormat: "nv12", FrameBytes: nv12FrameSize, ImageFile: file, Score: .8})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "frames.jsonl"), lines.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if complete {
+		var status failedPrintStatus
+		status.ThresholdCapturedFrames = frames
+		if actual {
+			status.Alerts = 1
+			status.NotifyAccepted = true
+		}
+		meta, _ := json.Marshal(map[string]any{"threshold": .67, "status": status})
+		summary := filepath.Join(dir, "summary.json")
+		if err := os.WriteFile(summary, meta, 0600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Unix(int64(index), 0)
+		_ = os.Chtimes(summary, when, when)
+	}
+	return dir
+}
+
+func TestLegacyFullStoreRotatesOnlyKnownCompletedSessions(t *testing.T) {
+	store, _ := testEvidence(t)
+	base := t.TempDir()
+	legacyDir := filepath.Join(base, "failed-print-threshold")
+	if err := os.Mkdir(legacyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Former 128 MiB logical budget; sparse fixtures still count logical bytes.
+	old := makeLegacy(t, legacyDir, 1, 160, false, true)
+	makeLegacy(t, legacyDir, 2, 160, false, true)
+	latest := makeLegacy(t, legacyDir, 3, 30, true, true)
+	incomplete := makeLegacy(t, legacyDir, 4, 1, false, false)
+	user := filepath.Join(base, "user-backup.zip")
+	if err := os.WriteFile(user, []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if _, err := thresholdUsage(root); err == nil {
-		t.Fatal("accepted symlink in capture storage")
+	store.legacyRoot = root
+	if err = store.save(testEvidenceSummary("failed-print", "periodic"), []capturedEvidence{testInput(1, .2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old completed corpus not retired")
+	}
+	for _, p := range []string{latest, incomplete, user} {
+		if _, err = os.Stat(p); err != nil {
+			t.Fatal("protected or user files lost", p, err)
+		}
+	}
+	inv, err := readLegacyEvidence(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inv.close()
+	var used int64
+	for _, session := range inv.sessions {
+		used += session.bytes
+	}
+	newUsed, _ := evidenceBucketSize(store.root, "samples")
+	if used+newUsed > sampleBudget {
+		t.Fatalf("old+new sample bytes %d", used+newUsed)
+	}
+	// Unknown files in old default directory must not be removed or ignored.
+	unknown := filepath.Join(legacyDir, "personal.zip")
+	if err = os.WriteFile(unknown, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.save(testEvidenceSummary("failed-print", "periodic"), []capturedEvidence{testInput(2, .2)}); err == nil {
+		t.Fatal("unknown legacy corpus ignored")
+	}
+	if _, err = os.Stat(unknown); err != nil {
+		t.Fatal("unknown user file deleted")
 	}
 }
 
-func TestThresholdCaptureMetadataFailureRemovesInput(t *testing.T) {
-	c := testThresholdCapture(t, t.TempDir(), nil)
-	defer c.close(nil)
-	if err := c.file.Close(); err != nil {
+func TestEvidencePeriodicAndDisabled(t *testing.T) {
+	store, path := testEvidence(t)
+	s := newService(config{PrintThresholdCaptureDir: defaultThresholdCaptureDir, PrintThreshold: .67})
+	s.evidenceOpen = func() (*evidenceStore, error) {
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		return &evidenceStore{root: root, space: store.space}, nil
+	}
+	session := &printSession{evidenceRunID: evidenceID(), evidenceIdentity: strings.Repeat("a", 64)}
+	frame := testInput(1, .1)
+	frame.elapsed = periodicInterval - time.Second
+	s.maybeSample(session, frame, false)
+	frame.elapsed = periodicInterval
+	s.maybeSample(session, frame, false)
+	frame = testInput(2, .65)
+	frame.elapsed = periodicInterval + time.Second
+	s.maybeSample(session, frame, false)
+	frame = testInput(3, .65)
+	frame.elapsed = periodicInterval + 2*time.Second
+	s.maybeSample(session, frame, false)
+	if session.status.ThresholdCapturedFrames != 2 {
+		t.Fatalf("periodic/near rate incorrect: %d", session.status.ThresholdCapturedFrames)
+	}
+	s.config.PrintThresholdCaptureDir = ""
+	frame.elapsed = periodicInterval * 2
+	s.maybeSample(session, frame, false)
+	if session.status.ThresholdCapturedFrames != 2 {
+		t.Fatal("disabled evidence still captured")
+	}
+	if !regexp.MustCompile(`^[a-z2-7]{26}$`).MatchString(session.evidenceRunID) {
+		t.Fatal("unexpected ID")
+	}
+}
+
+func TestLegacyBedArchiveReservedAndRetiredOnlyAfterReplacement(t *testing.T) {
+	store, path := testEvidence(t)
+	base := t.TempDir()
+	legacyDir := filepath.Join(base, "bed-debris")
+	if err := os.Mkdir(legacyDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.recordInput(frameTrace{Number: 1, FrameFormat: "nv12"}, make([]byte, nv12FrameSize), 1); err == nil {
-		t.Fatal("metadata error ignored")
+	legacyPath := filepath.Join(legacyDir, latestBedAlert)
+	f, err := os.OpenFile(legacyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := c.root.Stat("frame-0001.nv12"); !os.IsNotExist(err) {
-		t.Fatalf("input without metadata retained: %v", err)
+	z := zip.NewWriter(f)
+	write := func(name string, data []byte) {
+		h := &zip.FileHeader{Name: name, Method: zip.Store}
+		h.SetMode(0600)
+		w, err := z.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for number := 1; number <= 2; number++ {
+		write(fmt.Sprintf("frame-%04d.nv12", number), testInput(number, .9).data)
+	}
+	meta, _ := json.Marshal(map[string]any{"threshold": .75, "metrics": metrics{AlertFrames: []frameTrace{{Number: 1, Score: .9}, {Number: 2, Score: .9}}}})
+	write("summary.json", meta)
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	store.legacyRoot = root
+	used, err := legacyBedBytes(root, store.root)
+	if err != nil || used == 0 {
+		t.Fatalf("legacy alert not reserved: %d %v", used, err)
+	}
+	if err = store.save(testEvidenceSummary("failed-print", "periodic"), []capturedEvidence{testInput(1, .2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(legacyPath); err != nil {
+		t.Fatal("old bed pair retired without replacement", err)
+	}
+	if err = store.save(testEvidenceSummary("bed-debris", "confirmed"), []capturedEvidence{testInput(1, .9), testInput(2, .9)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(path, "alerts", latestBedAlert)); err != nil {
+		t.Fatal(err)
+	}
+	used, err = legacyBedBytes(root, store.root)
+	if err != nil || used != 0 {
+		t.Fatalf("legacy alert not retired: %d %v", used, err)
+	}
+	if _, err = os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatal("legacy alert remains after valid replacement")
 	}
 }
