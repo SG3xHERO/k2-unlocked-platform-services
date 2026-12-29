@@ -138,7 +138,7 @@ func readIdentity(disk io.ReaderAt) (identity, error) {
 	if err != nil {
 		return identity{}, err
 	}
-	models := map[string]string{"F008": "K2Plus", "F012": "K2Pro"}
+	models := map[string]string{"F008": "K2Plus", "F012": "K2Pro", "F021": "K2"}
 	code, err := factoryValue(disk, factoryMap[:factoryBlock-8], "model", func(value string) bool {
 		return models[value] != ""
 	})

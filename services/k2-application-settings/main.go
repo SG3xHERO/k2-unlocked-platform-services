@@ -52,7 +52,7 @@ func modelAt(socket string) (string, error) {
 		return "", err
 	}
 	switch response.Model {
-	case "K2Plus", "K2Pro":
+	case "K2Plus", "K2Pro", "K2":
 		return response.Model, nil
 	default:
 		return "", errors.New("k2-system did not return a supported factory model")

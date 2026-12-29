@@ -49,6 +49,14 @@ func TestFactoryMirrors(t *testing.T) {
 	if _, err := readIdentity(bytes.NewReader(disk)); err == nil || !strings.Contains(err.Error(), "disagree") {
 		t.Fatalf("expected disagreement; got %v", err)
 	}
+
+	for code, want := range map[string]string{"F012": "K2Pro-65DF", "F021": "K2-65DF"} {
+		writeRecord(block(4), "model", code)
+		writeRecord(block(5), "model", code)
+		if value, err := readIdentity(bytes.NewReader(disk)); err != nil || value.hostname != want {
+			t.Errorf("%s hostname = %q, error = %v; want %q", code, value.hostname, err, want)
+		}
+	}
 }
 
 func TestIdentitySocket(t *testing.T) {

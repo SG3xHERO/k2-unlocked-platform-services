@@ -113,7 +113,7 @@ before UDISK is mounted.
    copy if the other copy fails validation. If both copies are valid but
    disagree, return an identity error.
 4. Map the factory model code to the hostname prefix. The current mapping
-   uses `F008` → `K2Plus` and `F012` → `K2Pro`. Validate that the factory
+   uses `F008` → `K2Plus`, `F012` → `K2Pro`, and `F021` → `K2`. Validate that the factory
    serial contains exactly 14 hexadecimal characters.
 5. Join the model prefix and the last four serial characters with a hyphen.
    For example, model `F008` and a serial ending in `65DF` produce

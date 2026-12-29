@@ -12,7 +12,7 @@ replaced.
 | Input | Default location | How it is used |
 | --- | --- | --- |
 | File mapping | `/etc/k2-unlocked/defaults/settings.json` | Firmware assembly lists one `source` and one `target` per file to install. The service does not scan directories to discover applications. |
-| Bundled default files | `/etc/k2-unlocked/defaults/` | Resolve each `source` relative to this directory. Replace `{model}` in the source with `K2Plus` or `K2Pro` from the system API. Sources without the placeholder apply to either model. |
+| Bundled default files | `/etc/k2-unlocked/defaults/` | Resolve each `source` relative to this directory. Replace `{model}` in the source with `K2Plus`, `K2Pro`, or `K2` from the system API. Sources without the placeholder apply to every model. |
 | Bundled version | `/etc/k2-unlocked/defaults/config-version` | Optional Config APK source version, without the APK packaging revision. When absent, the service only seeds missing files. |
 | Applied version | `/var/lib/k2-unlocked/application-settings/config-version` | Last successfully applied config version, stored privately on the writable rootfs. |
 | Backup directory | `/mnt/UDISK/.k2-unlocked/printer_data/config/backups/` | Persistent archives of live settings and the former `config/printer/` tree. |
@@ -127,7 +127,7 @@ migrating the older Creality Bridge settings to `config/k2-unlocked-services/`,
 the service verifies a backup before moving the previous JSON file. A conflicting destination stops migration;
 unknown files remain in their old directories for review.
 
-The camera package provides `camera/K2Plus.cfg` and `camera/K2Pro.cfg`.
+The camera package provides `camera/K2Plus.cfg`, `camera/K2Pro.cfg`, and `camera/K2.cfg`.
 The installer selects the factory model and writes
 `k2-unlocked-services/camera.cfg`. It leaves old camera JSON files untouched.
 The package manifest `manifests/camera.json` still uses JSON for the mapping.
