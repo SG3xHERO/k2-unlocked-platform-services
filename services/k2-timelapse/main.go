@@ -111,7 +111,46 @@ func (s *stats) mergePrint(data json.RawMessage) error {
 	return nil
 }
 
+// Read notifications alongside the initial response. A ready event may
+// arrive before a stale startup snapshot.
+func waitForKlippy(client *moonraker.Client) error {
+	if err := client.Deadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	if err := client.Write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "server.info"}); err != nil {
+		return err
+	}
+	for {
+		msg, err := client.Read()
+		if err != nil {
+			return err
+		}
+		switch msg.Method {
+		case "notify_klippy_ready":
+			return nil
+		case "notify_klippy_disconnected", "notify_klippy_shutdown":
+			return errors.New("Klipper state changed")
+		}
+		if string(msg.ID) != "2" {
+			continue
+		}
+		if len(msg.Error) > 0 {
+			return errors.New("Moonraker server.info failed")
+		}
+		ready, err := moonraker.KlippyReady(msg.Result)
+		if err != nil || ready {
+			return err
+		}
+		if err = client.Deadline(time.Time{}); err != nil {
+			return err
+		}
+	}
+}
+
 func (r *recorder) listen(client *moonraker.Client) error {
+	if err := waitForKlippy(client); err != nil {
+		return err
+	}
 	if err := client.Deadline(time.Now().Add(5 * time.Second)); err != nil {
 		return err
 	}
@@ -209,15 +248,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer root.Close()
-	r := recorder{config: loadSettings(root), ctx: ctx, dir: scratch, out: library, socket: cameraSocket, metadata: func(filename string) (printMetadata, error) {
+	r := recorder{configRoot: root, config: loadSettings(root), ctx: ctx, dir: scratch, out: library, socket: cameraSocket, metadata: func(filename string) (printMetadata, error) {
 		return readPrintMetadata(ctx, printerSocket, filename)
-	}, enabled: func() bool {
-		enabled, err := captureEnabled(root)
-		if err != nil {
-			log.Printf("read timelapse switch: %v", err)
-		}
-		return enabled
-	}}
+	}, readEnabled: func() (bool, error) { return captureEnabled(root) }}
 	log.Printf("timelapse recorder ready: enabled=%t, output_fps=%d", r.enabled(), r.config.fps)
 	r.recover()
 	r.render = make(chan struct{}, 1)

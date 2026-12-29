@@ -10,21 +10,24 @@ import (
 	"strings"
 
 	"github.com/carmanspb/k2-unlocked-platform-services/internal/bootfile"
+	"github.com/carmanspb/k2-unlocked-platform-services/internal/timelapsecfg"
 )
 
-const configPath = ".k2-unlocked/printer_data/config/k2-unlocked-services/timelapse.cfg"
+const configPath = timelapsecfg.Path
 
 type settings struct {
 	fps, longLayerInterval, minimumPrintDuration, fallbackFrames, maxCaptureMiB, estimatedKeyframeKiB int
+	addOpening                                                                                        bool
 }
 
 var defaults = settings{
-	fps: 15, longLayerInterval: 30, minimumPrintDuration: 300,
+	addOpening: true,
+	fps:        15, longLayerInterval: 30, minimumPrintDuration: 300,
 	fallbackFrames: 105, maxCaptureMiB: 256, estimatedKeyframeKiB: 48,
 }
 
 func loadSettings(root *os.Root) settings {
-	data, err := bootfile.Read(root, configPath, 16<<10, false)
+	data, err := bootfile.Read(root, configPath, timelapsecfg.Limit, false)
 	if err == nil {
 		var c settings
 		c, err = parseSettings(data)
@@ -59,6 +62,11 @@ func parseSettings(data []byte) (settings, error) {
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	section := false
+	opening, _, err := timelapsecfg.Opening(data, nil)
+	if err != nil {
+		return defaults, err
+	}
+	c.addOpening = opening
 	for line := 1; scanner.Scan(); line++ {
 		raw, _, _ := strings.Cut(scanner.Text(), "#")
 		s := strings.TrimSpace(raw)
@@ -71,6 +79,9 @@ func parseSettings(data []byte) (settings, error) {
 		}
 		key, value, ok := strings.Cut(s, "=")
 		key = strings.TrimSpace(key)
+		if key == "add_opening" {
+			continue
+		}
 		opt, known := keys[key]
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if !section || !ok || !known || err != nil || n < opt.min || n > opt.max {

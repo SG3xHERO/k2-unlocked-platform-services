@@ -13,6 +13,7 @@ import (
 
 type rpcMessage = moonraker.Message
 type agent struct {
+	awaitingState bool
 	*moonraker.Client
 	service          *service
 	light            *float64
@@ -56,6 +57,16 @@ func (a *agent) respond(id json.RawMessage, value any, err error) error {
 
 func (a *agent) dispatch(c config, msg rpcMessage) error {
 	switch string(msg.ID) {
+	case `"initial-klippy-state"`:
+		if !a.awaitingState {
+			return nil
+		}
+		a.awaitingState = false
+		ready, err := moonraker.KlippyReady(msg.Result)
+		if err != nil || !ready {
+			return err
+		}
+		return a.subscribeLight()
 	case `"chamber-light-subscribe"`:
 		if len(msg.Error) != 0 {
 			log.Printf("chamber light subscription failed: %s", msg.Error)
@@ -90,9 +101,11 @@ func (a *agent) dispatch(c config, msg rpcMessage) error {
 	var err error
 	switch msg.Method {
 	case "notify_klippy_ready":
+		a.awaitingState = false
 		a.resetMotion("unknown")
 		return a.subscribeLight()
 	case "notify_klippy_disconnected", "notify_klippy_shutdown":
+		a.awaitingState = false
 		a.light = nil
 		a.resetMotion("unknown")
 		a.printWatchActive, a.printState = nil, nil
@@ -269,7 +282,9 @@ func serveAgent(ctx context.Context, c config, s *service) {
 		if err := a.register(c); err != nil {
 			return err
 		}
-		if err := a.subscribeLight(); err != nil {
+		// Keep dispatching registered callbacks while Klipper initializes.
+		a.awaitingState = true
+		if err := a.Write(map[string]any{"jsonrpc": "2.0", "method": "server.info", "id": "initial-klippy-state"}); err != nil {
 			return err
 		}
 		for {

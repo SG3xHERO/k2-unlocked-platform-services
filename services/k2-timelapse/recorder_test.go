@@ -38,7 +38,7 @@ func TestSubscriptionDeltas(t *testing.T) {
 }
 func newRecorder(t *testing.T) *recorder {
 	t.Helper()
-	r := &recorder{config: defaults, ctx: context.Background(), dir: t.TempDir(), out: t.TempDir(), socket: filepath.Join(t.TempDir(), "cam"), enabled: func() bool { return true }, render: make(chan struct{}, 1)}
+	r := &recorder{config: defaults, ctx: context.Background(), dir: t.TempDir(), out: t.TempDir(), socket: filepath.Join(t.TempDir(), "cam"), readEnabled: func() (bool, error) { return true, nil }, render: make(chan struct{}, 1)}
 	r.config.minimumPrintDuration = 0
 	t.Cleanup(r.stop)
 	return r
@@ -155,13 +155,13 @@ func TestOverlappingPrintAndFinalization(t *testing.T) {
 
 func TestDisabledAndIncompleteCapture(t *testing.T) {
 	r := newRecorder(t)
-	r.enabled = func() bool { return false }
+	r.readEnabled = func() (bool, error) { return false, nil }
 	s := stats{Filename: "part", State: "printing", Started: true, Info: &layers{1, 30}}
 	r.update(s)
 	if r.active != nil {
 		t.Fatal("disabled recorder created a job")
 	}
-	r.enabled = func() bool { return true }
+	r.readEnabled = func() (bool, error) { return true, nil }
 	r.update(s)
 	<-r.done
 	if r.active.Count != 0 {
@@ -170,7 +170,7 @@ func TestDisabledAndIncompleteCapture(t *testing.T) {
 	s.State = "complete"
 	r.update(s)
 	entries, err := os.ReadDir(r.dir)
-	if err != nil || len(entries) != 0 {
+	if err != nil || len(entries) != 0 || len(r.render) != 0 {
 		t.Fatal("empty job not cleaned", err)
 	}
 }
@@ -452,4 +452,64 @@ func TestManualRenderRetryRetainsLowSpaceCapture(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("manual retry did not drain ready capture")
+}
+
+func TestRecordingSwitchDuringPrint(t *testing.T) {
+	r := newRecorder(t)
+	enabled := false
+	r.readEnabled = func() (bool, error) { return enabled, nil }
+	camera(t, r, []byte("frame"))
+	s := stats{Filename: "part", State: "printing", Started: true, Info: &layers{1, 30}}
+	r.update(s)
+	s.State = "complete"
+	r.update(s)
+	if len(r.render) != 0 || r.active != nil {
+		t.Fatal("disabled print scheduled work")
+	}
+	s.State = "printing"
+	r.update(s)
+	enabled = true
+	s.Info.Current++
+	r.update(s)
+	<-r.done
+	enabled = false
+	s.Info.Current++
+	r.update(s)
+	s.State = "complete"
+	r.update(s)
+	entries, err := os.ReadDir(r.dir)
+	if err != nil || len(entries) != 0 || len(r.render) != 0 || r.active != nil {
+		t.Fatal("disabled at end must discard without rendering", entries, err)
+	}
+}
+
+func TestEndSwitchReadFailureAndReenable(t *testing.T) {
+	r := newRecorder(t)
+	camera(t, r, []byte("frame"))
+	s := stats{Filename: "part", State: "printing", Started: true, Info: &layers{1, 30}}
+	r.update(s)
+	<-r.done
+	r.readEnabled = func() (bool, error) { return false, nil }
+	s.Info.Current++
+	r.update(s)
+	r.readEnabled = func() (bool, error) { return true, nil }
+	s.Info.Current++
+	r.update(s)
+	<-r.done
+	s.State = "complete"
+	r.readEnabled = func() (bool, error) { return false, os.ErrPermission }
+	r.update(s)
+	if r.active == nil || len(r.render) != 0 {
+		t.Fatal("marker error lost or published capture")
+	}
+	r.readEnabled = func() (bool, error) { return true, nil }
+	r.update(s)
+	entries, err := os.ReadDir(r.dir)
+	if err != nil || len(entries) != 1 || len(r.render) != 1 {
+		t.Fatal(entries, err)
+	}
+	j, err := readJob(filepath.Join(r.dir, entries[0].Name()))
+	if err != nil || j.Count != 2 {
+		t.Fatal("expected only enabled layers", err)
+	}
 }

@@ -34,7 +34,7 @@ func previewFromVideo(ctx context.Context, video, output string, fps int) error 
 }
 
 func writePreview(ctx context.Context, input io.Reader, source []string, output string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	args := append([]string{"-nostdin", "-v", "error", "-y", "-threads", "1", "-filter_threads", "1"}, source...)
 	args = append(args, "-map", "0:v:0", "-frames:v", "1",
@@ -43,6 +43,9 @@ func writePreview(ctx context.Context, input io.Reader, source []string, output 
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Stdin = input
 	if result, err := cmd.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("extract final frame: %w", ctx.Err())
+		}
 		return fmt.Errorf("extract final frame: %w: %s", err, strings.TrimSpace(string(result)))
 	}
 	info, err := os.Stat(output)

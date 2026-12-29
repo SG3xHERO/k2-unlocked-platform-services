@@ -29,19 +29,25 @@ func TestTimelapsePreviewUsesLastCapturedFrame(t *testing.T) {
 	white := frame("white")
 	black := frame("black")
 	for _, tc := range []struct {
-		name   string
-		frames [][]byte
-		fps    int
-		legacy bool
+		name      string
+		frames    [][]byte
+		fps       int
+		legacy    bool
+		cancelled bool
 	}{
-		{"one-frame", [][]byte{white}, 15, false},
-		{"last-frame", [][]byte{black, white}, 60, false},
-		{"recovered-legacy", [][]byte{black, white}, 15, true},
+		{"one-frame", [][]byte{white}, 15, false, false},
+		{"last-frame", [][]byte{black, white}, 60, false, false},
+		{"recovered-legacy", [][]byte{black, white}, 15, true, false},
+		{"cancelled-extraction-failure", [][]byte{black, white}, 15, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRecorder(t)
 			r.config.fps = tc.fps
+			r.config.addOpening = false
 			path := filepath.Join(r.dir, "ready-job-1")
+			if tc.cancelled {
+				path = filepath.Join(r.dir, "job-1")
+			}
 			if err := os.Mkdir(path, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -54,13 +60,23 @@ func TestTimelapsePreviewUsesLastCapturedFrame(t *testing.T) {
 			if tc.legacy {
 				j.LastFrameBytes = 0
 			}
-			if err := r.finalize(&j); err != nil {
+			if tc.cancelled {
+				r.active = &j
+				r.update(stats{State: "cancelled", Filename: j.Filename})
+				if r.processQueueWith(func(saved *job) error {
+					// Fail direct extraction while leaving the full recording decodable.
+					saved.LastFrameBytes = saved.Bytes + 1
+					return r.finalize(saved)
+				}) {
+					t.Fatal("render requested a retry")
+				}
+			} else if err := r.finalize(&j); err != nil {
 				t.Fatal(err)
 			}
 			clip := filepath.Join(r.out, "test-1.mp4")
 			frames, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
 				"-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", clip).Output()
-			if want := strconv.Itoa(tc.fps + len(tc.frames)); err != nil || strings.TrimSpace(string(frames)) != want {
+			if want := strconv.Itoa(len(tc.frames)); err != nil || strings.TrimSpace(string(frames)) != want {
 				t.Fatalf("expected %s video frames with a full-range capture, got %q (%v)", want, frames, err)
 			}
 			disposition, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:1",

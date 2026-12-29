@@ -94,6 +94,18 @@ func (a *Client) Request(id int, method string, params any) (json.RawMessage, er
 	}
 }
 
+// KlippyReady distinguishes a live socket from registered printer endpoints.
+func KlippyReady(raw json.RawMessage) (bool, error) {
+	var info struct {
+		Connected bool   `json:"klippy_connected"`
+		State     string `json:"klippy_state"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return false, err
+	}
+	return info.Connected && info.State == "ready", nil
+}
+
 func (a *Client) Subscribe(objects map[string][]string) (json.RawMessage, error) {
 	raw, err := a.Request(1, "printer.objects.subscribe", map[string]any{"objects": objects})
 	if err != nil {
