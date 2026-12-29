@@ -365,3 +365,24 @@ func TestLegacyBedArchiveReservedAndRetiredOnlyAfterReplacement(t *testing.T) {
 		t.Fatal("legacy alert remains after valid replacement")
 	}
 }
+
+func TestBedEvidenceNeverReplacesUnrecognizedDestination(t *testing.T) {
+	store, path := testEvidence(t)
+	dir := filepath.Join(path, "alerts")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, latestBedAlert)
+	original := []byte("user-owned archive")
+	if err := os.WriteFile(destination, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := store.save(testEvidenceSummary("bed-debris", "confirmed"), []capturedEvidence{testInput(1, .8), testInput(2, .9)})
+	if err == nil {
+		t.Fatal("replaced unrecognized destination")
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatal("user file modified", err)
+	}
+}

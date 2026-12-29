@@ -159,6 +159,9 @@ func (e *evidenceStore) save(summary evidenceSummary, inputs []capturedEvidence)
 		return err
 	}
 	defer root.Close()
+	if err = validateEvidenceDestination(root, name); err != nil {
+		return err
+	}
 	// Account for the complete pending archive before writing, leaving the
 	// previous actual alert intact on storage or encoding failure.
 	estimate := int64((len(inputs)*nv12FrameSize + len(meta) + 8191) / 4096 * 4096)
@@ -268,6 +271,9 @@ func (e *evidenceStore) save(summary evidenceSummary, inputs []capturedEvidence)
 	if storageBytes(info) > estimate {
 		return errors.New("evidence archive exceeds reserved space")
 	}
+	if err = validateEvidenceDestination(root, name); err != nil {
+		return err
+	}
 	if err = root.Rename(tmp, name); err != nil {
 		return err
 	}
@@ -277,6 +283,22 @@ func (e *evidenceStore) save(summary evidenceSummary, inputs []capturedEvidence)
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// The fixed latest-bed filename may predate this collector. Never replace
+// an unrecognized file, even if it lives in the service's private directory.
+func validateEvidenceDestination(root *os.Root, name string) error {
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if name != latestBedAlert || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || !ownedEvidence(root, name, info.Size()) {
+		return errors.New("unrecognized evidence destination; export and review before capture")
+	}
+	return nil
 }
 
 type evidenceEntry struct {
