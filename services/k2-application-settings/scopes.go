@@ -211,7 +211,8 @@ func changesForScope(target *os.Root, plan []plannedSetting, previous map[string
 		digest := settingsDigest(entry.content)
 		next[entry.name] = digest
 		// These printer-local files contain user tuning or calibration and are not replaceable defaults.
-		preserved := entry.name == "k2-unlocked-services/timelapse.cfg" || entry.name == "cartographer.cfg"
+		preserved := entry.name == "k2-unlocked-services/timelapse.cfg" ||
+			entry.name == "k2-unlocked-services/print-watch.cfg" || entry.name == "cartographer.cfg"
 		changed := previous != nil && previous[entry.name] != "" && previous[entry.name] != digest
 		migratePrint := printThresholdUpgrade(entry, previous[entry.name])
 		if entry.existing != nil && !migratePrint && (preserved || (!changed && !(explicit && previous[entry.name] == ""))) {

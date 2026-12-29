@@ -337,3 +337,98 @@ func TestPrintWatchThresholdUpgrade(t *testing.T) {
 		})
 	}
 }
+
+// Use the actual preceding shipped default and the current bundled default.
+// Retention options have binary defaults, so upgrading must not reset any
+// existing operator feature switches, thresholds, or capture opt-outs.
+func TestPrintWatchEvidenceUpgradePreservesExistingSettings(t *testing.T) {
+	const target = "k2-unlocked-services/print-watch.cfg"
+	const source = "print-watch/print-watch.cfg"
+	old, err := os.ReadFile("testdata/print-watch-before-evidence.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settingsDigest(old) != "b20090e3837b5aaf1ea5f5e813ab0cbd761d09e50c8e9bde427d10c1d3aff597" {
+		t.Fatal("fixture is not the previous shipped Print Watch default")
+	}
+	next, err := os.ReadFile("../k2-print-watch/config.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settingsDigest(next) == settingsDigest(old) {
+		t.Fatal("bundled default did not change")
+	}
+	live := strings.NewReplacer(
+		"enabled=false", "enabled=true",
+		"no_extrusion_enabled = false", "no_extrusion_enabled = true",
+		"threshold=0.75", "threshold=0.81",
+		"failed_print_threshold=0.67", "failed_print_threshold=0.84",
+		"failed_print_threshold_capture_dir=/mnt/UDISK/.k2-unlocked/scratch/print-watch/failed-print-threshold",
+		"failed_print_threshold_capture_dir=",
+	).Replace(string(old))
+	override := strings.Replace(live, "failed_print_threshold_capture_dir=\n",
+		"failed_print_threshold_capture_dir=/mnt/UDISK/.k2-unlocked/scratch/print-watch/custom\n", 1) +
+		"bed_debris_alert_capture_dir=\n"
+	legacyJSON := `{"moonraker_socket":"/run/k2-unlocked/moonraker/moonraker.sock","model_path":"/usr/share/k2-unlocked/print-watch/bed-debris","runner_path":"/usr/lib/k2-unlocked/print-watch/runner","result_url":"http://127.0.0.1:7125/printer/print_watch/debris","enabled":true,"failed_print_enabled":true,"no_extrusion_enabled":true,"threshold":0.81,"failed_print_threshold":0.84,"bed_debris_alert_capture_dir":"","failed_print_threshold_capture_dir":"/mnt/UDISK/.k2-unlocked/scratch/print-watch/custom"}` + "\n"
+	for _, tc := range []struct {
+		name, active      string
+		tracked, explicit bool
+	}{
+		{"fresh", "", false, true},
+		{"tracked cfg opt-out automatic", live, true, false},
+		{"tracked cfg override explicit", override, true, true},
+		{"untracked cfg explicit", live, false, true},
+		{"untracked cfg automatic", override, false, false},
+		{"tracked legacy JSON", legacyJSON, true, true},
+		{"untracked legacy JSON", legacyJSON, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVersionFixture(t)
+			if err := f.target.MkdirAll("k2-unlocked-services", 0770); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.defaults.MkdirAll("print-watch", 0770); err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, f.defaults, source, string(next))
+			if tc.active != "" {
+				writeConfig(t, f.target, target, tc.active)
+			}
+			if tc.tracked {
+				previous, _ := json.Marshal(map[string]string{target: settingsDigest(old)})
+				writeConfig(t, f.state, "print-watch.json", string(previous))
+			}
+			want := tc.active
+			if want == "" {
+				want = string(next)
+			}
+			entries := []setting{{Source: source, Target: target}}
+			for _, explicit := range []bool{tc.explicit, false, true} {
+				if err := updateScope(f.defaults, f.target, f.storage, f.state, "K2Plus", "print-watch", entries, explicit); err != nil {
+					t.Fatal(err)
+				}
+				expectConfig(t, f.target, target, want)
+				state, err := readScopeState(f.state, "print-watch.json")
+				if err != nil || state[target] != settingsDigest(next) {
+					t.Fatalf("scope digest=%v err=%v", state, err)
+				}
+			}
+			backups, err := fs.ReadDir(f.backups.FS(), ".")
+			if err != nil || len(backups) != 0 {
+				t.Fatalf("unchanged active settings caused backup: %v %v", backups, err)
+			}
+			// A later bundled change advances state but remains a default,
+			// not permission to overwrite already configured values.
+			future := append(append([]byte{}, next...), []byte("\n# later default documentation\n")...)
+			writeConfig(t, f.defaults, source, string(future))
+			if err := updateScope(f.defaults, f.target, f.storage, f.state, "K2Plus", "print-watch", entries, true); err != nil {
+				t.Fatal(err)
+			}
+			expectConfig(t, f.target, target, want)
+			state, err := readScopeState(f.state, "print-watch.json")
+			if err != nil || state[target] != settingsDigest(future) {
+				t.Fatalf("future scope digest=%v err=%v", state, err)
+			}
+		})
+	}
+}
