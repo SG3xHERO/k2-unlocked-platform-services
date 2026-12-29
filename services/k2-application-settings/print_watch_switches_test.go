@@ -21,14 +21,48 @@ func TestTransferPrintWatchSwitches(t *testing.T) {
 		{"malformed JSON", `{"enabled":false,`, bundled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := string(transferPrintWatchSwitches([]byte(tc.old), []byte(bundled))); got != tc.want {
+			if got := string(transferPrintWatchSettings([]byte(tc.old), []byte(bundled))); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 		})
 	}
 	const incomplete = "[print_watch]\nenabled=true\nenabled=false\nfailed_print_enabled=false\n"
 	const want = "[print_watch]\nenabled=true\nenabled=false\nfailed_print_enabled=true\n"
-	if got := string(transferPrintWatchSwitches([]byte(`{"enabled":false,"failed_print_enabled":true,"no_extrusion_enabled":true}`), []byte(incomplete))); got != want {
+	if got := string(transferPrintWatchSettings([]byte(`{"enabled":false,"failed_print_enabled":true,"no_extrusion_enabled":true}`), []byte(incomplete))); got != want {
 		t.Fatalf("ambiguous or absent destination key was changed: %q", got)
+	}
+}
+
+func TestTransferPrintWatchEvidenceOptOut(t *testing.T) {
+	const header = "[print_watch]\n"
+	const failed = "failed_print_threshold_capture_dir="
+	const bed = "bed_debris_alert_capture_dir="
+	const bundled = header + failed + "/canonical/failed\n" + bed + "/canonical/bed\n"
+	const noFailed = header + failed + "\n" + bed + "/canonical/bed\n"
+	const noBed = header + failed + "/canonical/failed\n" + bed + "\n"
+	const neither = header + failed + "\n" + bed + "\n"
+	for _, tc := range []struct{ name, old, want string }{
+		{"missing", header, bundled},
+		{"failed only", header + failed + "\n", noFailed},
+		{"bed only", header + bed + "\n", noBed},
+		{"both with whitespace CRLF", header + failed + " \t\r\n" + bed + "\r\n", neither},
+		{"custom paths", header + failed + "/previous\n" + bed + "/previous\n", bundled},
+		{"malformed and duplicate", header + failed[:len(failed)-1] + "\n" + bed + "\n" + bed + "\n", bundled},
+		{"duplicate mixed", header + failed + "\n" + failed + "/previous\n" + bed + "\n", noBed},
+		{"commented", header + "# " + failed + "\n; " + bed + "\n", bundled},
+		{"wrong section", "[other]\n" + failed + "\n", bundled},
+		{"quoted nonempty CFG", header + failed + "\"\"\n", bundled},
+		{"both JSON", `{"failed_print_threshold_capture_dir":"","bed_debris_alert_capture_dir":""}`, neither},
+		{"JSON mixed", `{"failed_print_threshold_capture_dir":"/custom","bed_debris_alert_capture_dir":""}`, noBed},
+		{"JSON malformed values", `{"failed_print_threshold_capture_dir":null,"bed_debris_alert_capture_dir":false}`, bundled},
+		{"JSON whitespace string is not empty", `{"failed_print_threshold_capture_dir":" ","bed_debris_alert_capture_dir":""}`, noBed},
+		{"JSON duplicate alias", `{"FAILED_PRINT_THRESHOLD_CAPTURE_DIR":"","failed_print_threshold_capture_dir":"","bed_debris_alert_capture_dir":""}`, noBed},
+		{"JSON trailing data", `{"failed_print_threshold_capture_dir":""} {}`, bundled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(transferPrintWatchSettings([]byte(tc.old), []byte(bundled))); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -237,7 +237,7 @@ func changesForScope(target *os.Root, plan []plannedSetting, previous map[string
 				// Preserve explicit overrides, legacy JSON and unrelated keys.
 				change.entry.content = bytes.Replace(old, []byte(oldPrintThreshold), []byte(newPrintThreshold), 1)
 			} else if entry.name == "k2-unlocked-services/print-watch.cfg" {
-				change.entry.content = transferPrintWatchSwitches(old, entry.content)
+				change.entry.content = transferPrintWatchSettings(old, entry.content)
 			}
 			if bytes.Equal(old, change.entry.content) {
 				continue
