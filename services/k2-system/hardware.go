@@ -180,6 +180,16 @@ type printerStatus struct {
 			Ready  bool `json:"motor_ready"`
 			Homing bool `json:"is_homing"`
 		} `json:"motor_control"`
+		VirtualSD struct {
+			Active bool `json:"is_active"`
+		} `json:"virtual_sdcard"`
+		PauseResume struct {
+			Paused bool `json:"is_paused"`
+		} `json:"pause_resume"`
+		PrintWatch struct {
+			Active       bool `json:"print_active"`
+			StartupRetry bool `json:"startup_retry_pending"`
+		} `json:"print_watch"`
 		PrintStats struct{ State string } `json:"print_stats"`
 		Idle       struct{ State string } `json:"idle_timeout"`
 		Config     struct {
@@ -216,7 +226,7 @@ func (p *platform) queryPrinterFields(ctx context.Context, firmwareInstall, hard
 	if hardwareSettings {
 		fields += ",settings"
 	}
-	path := "/printer/objects/query?webhooks&print_stats&idle_timeout&motor_control=motor_ready,is_homing&configfile=" + fields + "&k2_cfs"
+	path := "/printer/objects/query?webhooks&print_stats&virtual_sdcard=is_active&pause_resume=is_paused&print_watch=print_active,startup_retry_pending&idle_timeout&motor_control=motor_ready,is_homing&configfile=" + fields + "&k2_cfs"
 	if firmwareInstall {
 		path += "&filament_switch_sensor%20filament_sensor=filament_detected&box=operation&box_api=active_request_id"
 	}
@@ -232,7 +242,18 @@ func idle(s printerStatus) bool {
 	return idleBlocker(s) == ""
 }
 
+// Native SD work is reserved before print_stats changes to printing; a
+// paused job and preparation/retry must also retain ownership.
+func activePrint(s printerStatus) bool {
+	v := s.Status
+	return v.PrintStats.State == "printing" || v.PrintStats.State == "paused" ||
+		v.VirtualSD.Active || v.PauseResume.Paused || v.PrintWatch.Active || v.PrintWatch.StartupRetry
+}
+
 func idleBlocker(s printerStatus) string {
+	if activePrint(s) {
+		return "Finish or cancel the print."
+	}
 	if !klipperReady(s) {
 		return "The printer isn't ready. Check the home screen."
 	}

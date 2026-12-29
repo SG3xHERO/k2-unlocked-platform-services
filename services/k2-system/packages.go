@@ -123,7 +123,7 @@ func (p *platform) currentPackages() (packageState, error) {
 	}
 	return s, err
 }
-func (p *platform) setPackageAutomatic(_ context.Context, a automaticPackages) (any, error) {
+func (p *platform) setPackageAutomatic(ctx context.Context, a automaticPackages) (any, error) {
 	if a.Enabled == nil {
 		return nil, operationError{"invalid_params", "Choose whether to update packages automatically."}
 	}
@@ -132,6 +132,13 @@ func (p *platform) setPackageAutomatic(_ context.Context, a automaticPackages) (
 		return nil, err
 	}
 	defer lock.Close()
+	status, statusErr := p.queryPrinter(ctx, false)
+	if statusErr != nil {
+		status, statusErr = p.klipperUpdateStatus(false)
+	}
+	if statusErr == nil && (activePrint(status) || status.Status.Idle.State == "Printing") {
+		return nil, operationError{"printer_busy", "Wait for the print or current operation to finish before changing update settings."}
+	}
 	path := p.autoFile()
 	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, err

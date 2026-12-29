@@ -16,6 +16,8 @@ func updateBlockReason(s printerStatus, firmware bool) string {
 		return "Wait for the print to finish before updating."
 	case v.PrintStats.State == "paused":
 		return "Finish or cancel the paused print before updating."
+	case activePrint(s):
+		return "Wait for the print to finish before updating."
 	case v.PrintStats.State == "error":
 		return "Clear the print error before updating."
 	case v.Motor.Homing:
@@ -35,6 +37,13 @@ func updateBlockReason(s printerStatus, firmware bool) string {
 func (p *platform) prepareUpdate(ctx context.Context, firmware bool) (printerStatus, error) {
 	status, err := p.queryPrinter(ctx, firmware)
 	if err != nil && !firmware {
+		// Package repair remains possible without Klipper, but a live native
+		// print is not evidence of an unavailable printer.
+		if native, nativeErr := p.klipperUpdateStatus(false); nativeErr == nil {
+			if reason := updateBlockReason(native, false); reason != "" {
+				return native, operationError{"printer_busy", reason}
+			}
+		}
 		return status, nil
 	}
 	if err != nil {
@@ -53,6 +62,13 @@ func (p *platform) prepareUpdate(ctx context.Context, firmware bool) (printerSta
 	}
 	status, err = p.queryPrinter(ctx, firmware)
 	if err != nil && !firmware {
+		// Package repair remains possible without Klipper, but a live native
+		// print is not evidence of an unavailable printer.
+		if native, nativeErr := p.klipperUpdateStatus(false); nativeErr == nil {
+			if reason := updateBlockReason(native, false); reason != "" {
+				return native, operationError{"printer_busy", reason}
+			}
+		}
 		return status, nil
 	}
 	if err != nil {

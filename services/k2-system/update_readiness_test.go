@@ -3,10 +3,14 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readyUpdateStatus() printerStatus {
@@ -99,6 +103,10 @@ func TestUpdateReadinessExplainsBlockersWithoutSaving(t *testing.T) {
 	}{
 		{"printing", "print to finish", func(s *printerStatus) { s.Status.PrintStats.State = "printing" }},
 		{"paused", "paused print", func(s *printerStatus) { s.Status.PrintStats.State = "paused" }},
+		{"reserved SD work before print_stats", "print to finish", func(s *printerStatus) { s.Status.VirtualSD.Active = true }},
+		{"native pause", "print to finish", func(s *printerStatus) { s.Status.PauseResume.Paused = true }},
+		{"active print watch", "print to finish", func(s *printerStatus) { s.Status.PrintWatch.Active = true }},
+		{"waiting startup retry", "print to finish", func(s *printerStatus) { s.Status.PrintWatch.StartupRetry = true }},
 		{"error", "print error", func(s *printerStatus) { s.Status.PrintStats.State = "error" }},
 		{"homing", "homing", func(s *printerStatus) { s.Status.Motor.Homing = true }},
 		{"filament", "filament change", func(s *printerStatus) { s.Status.CFS.Pending = true }},
@@ -242,5 +250,69 @@ func TestPackagesCheckKnownActivityEvenWhenKlipperIsNotReady(t *testing.T) {
 				t.Fatal("known activity was ignored")
 			}
 		})
+	}
+}
+
+func TestActivePrintGatesHardwareAndUpdateBeforeIdleStateChanges(t *testing.T) {
+	for _, value := range []string{"virtual_sdcard", "pause_resume", "print_watch", "startup_retry"} {
+		t.Run(value, func(t *testing.T) {
+			s := readyUpdateStatus()
+			switch value {
+			case "virtual_sdcard":
+				s.Status.VirtualSD.Active = true
+			case "pause_resume":
+				s.Status.PauseResume.Paused = true
+			case "print_watch":
+				s.Status.PrintWatch.Active = true
+			case "startup_retry":
+				s.Status.PrintWatch.StartupRetry = true
+			}
+			if idle(s) || updateBlockReason(s, false) == "" || updateBlockReason(s, true) == "" {
+				t.Fatalf("accepted active job: %+v", s)
+			}
+			s = readyUpdateStatus()
+			if !idle(s) || updateBlockReason(s, false) != "" || updateBlockReason(s, true) != "" {
+				t.Fatal("idle controls did not recover")
+			}
+		})
+	}
+}
+
+func TestPackageRepairFallbackRejectsLiveNativePrint(t *testing.T) {
+	runtime := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(runtime, "klipper"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(runtime, "klipper", "klippy.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	p := platform{runtime: runtime}
+	for _, active := range []bool{true, false} {
+		go func(active bool) {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(time.Second))
+			b := make([]byte, 4096)
+			n, _ := c.Read(b)
+			if !strings.Contains(string(b[:n]), `"virtual_sdcard":["is_active"]`) {
+				t.Error("native update guard did not query SD activity")
+			}
+			msg := map[string]any{"id": 1, "result": map[string]any{"status": map[string]any{
+				"virtual_sdcard": map[string]any{"is_active": active},
+				"print_stats":    map[string]any{"state": "standby"},
+				"idle_timeout":   map[string]any{"state": "Idle"},
+			}}}
+			raw, _ := json.Marshal(msg)
+			c.Write(append(raw, 3))
+		}(active)
+		_, err := p.prepareUpdate(t.Context(), false)
+		if (err != nil) != active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
 	}
 }
